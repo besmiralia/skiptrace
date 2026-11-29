@@ -1,0 +1,21 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'implement/**']
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+      - name: go test
+        run: go test ./...
+      - name: build binaries
+        run: |
+          go build -o skiptrace ./cmd/skiptrace
+          go build -o skiptrace-observer ./cmd/skiptrace-observer
