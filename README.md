@@ -343,12 +343,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: besmiralia/skiptrace@main
+      - uses: besmiralia/skiptrace@latest
         with:
           config: skiptrace.json
 ```
 
-Pin `@main` to a commit SHA when the step should stay still. `version` pins the binary (`latest` or `v1.0.1`).
+`@latest` is a tag that a push to `main` moves, so this step follows the action. Pin that tag to a commit SHA when the step should stay still. `version` pins the binary (`latest` or `v1.0.1`). Release tags stay on the commit they were created from.
 
 `command` defaults to `auto`. A push to the default branch runs `record`. Every other event runs `run`. `record` runs every command and stores what each one read. `run` reuses the cached store and executes only the commands that read something new.
 
@@ -389,7 +389,7 @@ git tag -a v1.2.3 -m "skiptrace v1.2.3"
 git push origin v1.2.3
 ```
 
-`v1.2.3` is a stable release. `v1.2.3-rc.1` is marked prerelease. The workflow rejects a lightweight tag. Do not move a tag after it has been pushed. Ship the next patch version instead.
+`v1.2.3` is a stable release. `v1.2.3-rc.1` is marked prerelease. The workflow rejects a lightweight tag. Leave a version tag on the commit where it was created, and ship the next patch version for a fix. The `latest` tag is the Actions ref from the CI section. A push to `main` moves it, and that move does not publish a release.
 
 The tag is the version. GoReleaser injects it with `-X` into `skiptrace version` and into the version stored on records. Nothing in the source tree is edited to bump a version number.
 

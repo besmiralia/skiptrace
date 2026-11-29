@@ -1,0 +1,26 @@
+# Moves the latest tag to each commit on main. That tag is the Actions ref
+# (uses: besmiralia/skiptrace@latest). It does not publish a release.
+
+name: latest
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    name: Move latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Point latest at this commit
+        run: |
+          set -euo pipefail
+          git tag --force latest "$GITHUB_SHA"
+          git push --force origin refs/tags/latest
