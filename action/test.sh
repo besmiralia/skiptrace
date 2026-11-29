@@ -76,4 +76,12 @@ out2=$(env PREFIX=skiptrace GITHUB_REF_NAME=main-experiment GITHUB_RUN_ID=9 GITH
 other=$(printf '%s\n' "$out2" | sed -n 's/^primary=//p')
 [[ "$other" == "$branch"* ]] && { echo "main cache key is a prefix of main-experiment: $other"; exit 1; }
 
+action="$root/action.yml"
+if grep -E 'actions/cache(/restore|/save)?@v[0-5]([^0-9]|$)' "$action" >/dev/null; then
+  echo "action.yml pins actions/cache before v6" >&2
+  exit 1
+fi
+grep -q 'uses: actions/cache/restore@v6' "$action" || { echo "cache restore must be v6"; exit 1; }
+grep -q 'uses: actions/cache/save@v6' "$action" || { echo "cache save must be v6"; exit 1; }
+
 echo "action helpers ok"
