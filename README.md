@@ -9,7 +9,7 @@ It is a local Linux tool. There is no service, account, or upload. Records stay 
 Download a release archive for Linux amd64 or arm64 from this repository's GitHub Releases. A release is a `vX.Y.Z` tag. Merging to `main` does not publish one.
 
 ```bash
-tar -xzf skiptrace_1.0.0_linux_amd64.tar.gz
+tar -xzf skiptrace_1.0.1_linux_amd64.tar.gz
 sudo install -m 0755 skiptrace /usr/local/bin/skiptrace
 ```
 
@@ -382,7 +382,7 @@ The tag is the version. GoReleaser injects it with `-X` into `skiptrace version`
 
 GoReleaser builds `skiptrace` and `skiptrace-observer` for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`, `-trimpath`), packs both into one `.tar.gz` per architecture, builds the deb and rpm, and writes `SHA256SUMS` over the artifacts. Those files are the GitHub Release.
 
-v1.0.0 is the first release. The commands this repository implements are the v1 contract, so the first tag is v1.0.0.
+v1.0.0 is the first release. The commands this repository implements are the v1 contract, so the first tag is v1.0.0. v1.0.1 is that same release with the MIT license.
 
 Checksum signing and an Artifactory upload are not part of the workflow. Both need a release key and a repository URL, and neither is stored in this repository. `SHA256SUMS` is what a later signing step would sign.
 

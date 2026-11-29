@@ -60,7 +60,7 @@ nfpms:
     maintainer: Besmir Alia <skiptrace@example.com>
     description: |-
       Runs the test commands you list and skips a command whose inputs are unchanged.
-    license: Apache-2.0
+    license: MIT
     section: utils
     formats:
       - deb
