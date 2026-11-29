@@ -1,0 +1,10 @@
+{
+  "commands": [
+    {
+      "name": "go/pkg",
+      "argv": ["go", "test", "./pkg"],
+      "cwd": ".",
+      "lang": ["go"]
+    }
+  ]
+}

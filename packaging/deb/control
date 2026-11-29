@@ -1,0 +1,7 @@
+Package: skiptrace
+Version: 1.0.0
+Architecture: amd64
+Maintainer: Besmir Alia <skiptrace@example.com>
+Description: skiptrace test impact analysis (helper + CLI)
+ Installs skiptrace-observer with cap_sys_admin+ep via postinst setcap.
+ DEB signatures are produced in the Artifactory/release pipeline.

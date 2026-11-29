@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "tests": "tests.json",
+  "store": { "path": ".skiptrace/store" },
+  "overhead": {
+    "max_prepare": "120s",
+    "max_ratio": 1.0,
+    "on_exceed": "run-all"
+  },
+  "observer": { "kind": "auto" }
+}

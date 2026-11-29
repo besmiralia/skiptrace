@@ -1,6 +1,6 @@
 # skiptrace: technical specification (v1)
 
-Status: draft for implementation. Target repository: `github.com/besmiralia/skiptrace` (private).
+Status: v1 implementation on branch `implement/v1-core`. Target repository: `github.com/besmiralia/skiptrace` (private).
 Owner: Besmir Alia. Date: 2026-11-28.
 
 skiptrace is a self-hosted test impact analysis (TIA) tool. It runs each test command under a file-access observer, stores the files the command read with their content hashes, and on later runs skips a command when every recorded input is unchanged. It ships as one Go binary plus one small privileged helper. It talks to no external service.
@@ -12,18 +12,18 @@ Besmir decided these. The spec treats them as fixed.
 | # | Decision |
 |---|---|
 | L1 | Implementation language is Go. |
-| L2 | Primary observer is fanotify. Fallbacks are strace and `LD_PRELOAD`. Least privilege. Signed binaries are allowed. Artifactory is available for packages. |
+| L2 | Primary observer is the privileged `skiptrace-observer` helper (fanotify, `cap_sys_admin+ep` only). Fallback is strace. `LD_PRELOAD` is not in v1. Signed RPM/DEB stubs package the helper for Artifactory pipelines (no keys in-repo). |
 | L3 | v1 is file-level only. Entity-level tracking (packages, classes, functions) is a later extension. |
-| L4 | Storage: a local file store for developers, plus CI cache or artifact support for shared runs. |
+| L4 | Storage: gzipped JSON files only in v1. No SQLite. Local directory store; HTTP/Artifactory record store is out of v1 scope. |
 | L5 | Repository: `github.com/besmiralia/skiptrace` (private). This spec does not create it. |
 | L6 | Enterprise: least privilege, signed binaries, Artifactory. |
 | L7 | v1 scope: core engine, CLI, and working CI examples for Go, Python, and Java, with fixture projects for each language and an air-gap-friendly GitHub Actions workflow. |
 | R1 | Overhead budget (section 1.5). Preparation must not cost more than the tests it might skip. If it would, skiptrace stops planning and runs every command. |
 | R2 | Branch switching (section 3.15). Records are not partitioned by branch. One local store is shared across branches and worktrees of the same repository. GC keeps distinct input sets so switching back still hits. |
-| R3 | Adoption (section 5.2). `skiptrace run` works with no config file and does not edit application or test source. The only committed file, if any, is `skiptrace.json`. |
-| R4 | Repo config (section 4.5). `skiptrace.json` at the repository root, JSON only in v1. `always_run` and `always_skip` are glob lists. |
+| R3 | **Out of v1 scope:** zero-config auto-discovery (`go list`, pytest collect, Maven module parse). v1 requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). |
+| R4 | **Closed for v1:** config file is JSON `skiptrace.json` at the repository root (see section 4.5 search order). Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
-R1 to R4 are the recommended v1 designs for the four questions raised on 2026-11-28. They are written into the spec as v1 behavior. Q23 to Q26 repeat them as open questions with these defaults.
+Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s`, configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
 
 ## Contents
 
@@ -36,7 +36,7 @@ R1 to R4 are the recommended v1 designs for the four questions raised on 2026-11
 7. Edge cases
 8. Testing strategy for the tool
 9. Repository name and project structure
-10. Open questions
+10. Closed for this v1
 
 Sections 1.5, 3.15, 4.5.1, and 5.2 cover the overhead budget, branch switching, `always_run` / `always_skip`, and adoption.
 
@@ -130,7 +130,17 @@ The command-list format is skiptrace's own.
 
 The guarantee is fail-open. skiptrace cannot prove in advance that planning is cheaper than the tests, because a tree of many large files can cost more to hash than a suite of tiny tests. So it measures preparation, compares it with a budget taken from the tests themselves, and if preparation would exceed the budget it abandons skipping and runs every command. A slow planner then costs at most the budget, and the tests still run.
 
-Preparation is everything before the first test command starts, plus any planning that continues after that: config load, command expansion (`go list`, `pytest --collect-only`, Maven or Gradle project parse), store open and record listing, input hashing, and the observer probe. It does not include the tests.
+Preparation is everything before the first test command starts, plus any planning that continues after that: config load, explicit tests file load (no auto-discovery in v1), store open and record listing, input hashing, and the observer probe when at least one command must run. It does not include the tests themselves. It is **not** a test-command timeout and not the helper `flush_timeout` or runner `kill_grace`.
+
+**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in `skiptrace.json` (for example `30s` or `120s`) and, if needed, `overhead.max_ratio`. Example:
+
+```json
+"overhead": {
+  "max_prepare": "120s",
+  "max_ratio": 0.10,
+  "on_exceed": "run-all"
+}
+```
 
 ```
 T_full = sum of the newest passing record's duration_ms
@@ -146,19 +156,17 @@ Defaults: `overhead.max_prepare` is `"5s"`. `overhead.max_ratio` is `0.10`. `ove
 
 Rules:
 
-- The clock starts at process start. skiptrace checks it after config load, after expansion, after each command is planned, and before starting the observer.
+- The clock starts at process start. skiptrace checks it after config load, after each command is planned, and before starting the observer.
 - On exceed, every selected command that is not `always_skip` gets decision `run` and reason `overhead_budget`. Skips already planned are revoked. Commands that run under a complete observation may still be recorded, so the next run has durations and a real `T_full`.
-- `--mode all` and `--mode verify` always run the tests. They still report prepare time.
-- `--overhead-budget DUR` overrides `max_prepare`. `--no-overhead-budget` turns the cap off. The default stays on.
-- Expansion is cached in the local cache directory. The cache key is the content hash of the files expansion reads: module and build files from section 6, plus the test-file list (`git ls-files` of `*_test.go`, `test_*.py`, `*_test.py`, and `src/test/**` when `git` works, otherwise a walk that skips `ignore` and `outputs`). A hit is used only if that list is unchanged. A miss or any doubt re-expands. Expansion time counts toward the budget.
-- Hashing uses the stat cache (section 3.2) and, when `git` works, the plan snapshot (section 3.15.2). Unchanged paths are not rehashed.
+- v1 CLI flags on `skiptrace run` and `skiptrace record`: `--overhead-budget DUR` overrides `max_prepare`; `--no-overhead-budget` turns the cap off (default stays on).
+- Command expansion (`go list`, pytest collect, Maven parse) is **out of v1 scope** and is not implemented.
 - The observer is not started unless a command must run. A run that skips everything does not start fanotify, strace, or the helper, and does not pay their setup cost.
 - The JSON report adds `prepare_ms`, `budget_ms`, and `overhead_exceeded`, and keeps `saved_ms`. The text summary adds a line such as `prepare 0.4s / budget 5.0s`.
 - The budget does not cap observer overhead while tests run. That remains the section 8.6 target (fanotify-helper at most 10 percent of test wall time). v1 does not abort a command to save observer time. Stopping the observer mid-command would make the record incomplete, and the command would run next time anyway.
 
 `max_prepare` is the hard cap for a cold or unknown suite, so hashing a large tree cannot run for minutes before tiny tests would have finished.
 
-See Q23.
+**Q23 closed:** default `5s` preparation cap, configurable in `skiptrace.json` and via `--overhead-budget`; large repos may raise it. Fail-open `run-all` on exceed.
 
 ---
 
@@ -725,6 +733,8 @@ See Q24.
 
 ## 4. CLI interface and commands
 
+**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). skiptrace does **not** inject `-count=1` into configured argv. Config is JSON (`skiptrace.json` plus explicit tests file) only.
+
 ### 4.1 Global flags
 
 | Flag | Default | Meaning |
@@ -736,7 +746,7 @@ See Q24.
 | `--store-import PATH` | none, repeatable | Extra read-only local stores to merge in, such as a restored CI cache. |
 | `--readonly` | false | Never write records. |
 | `--store-strict` | false | A store write error exits with code 4. |
-| `--observer NAME` | `auto` | `auto`, `fanotify-helper`, `fanotify-user`, `strace`, `preload`, `none`. |
+| `--observer NAME` | `auto` | **v1 implemented:** `auto`, `fanotify-helper`, `strace` only (`fanotify-user`, `preload`, and `LD_PRELOAD` are not v1). |
 | `--require-observer` | false | Exit 3 if no observer works. |
 | `--format FMT` | `text` | `text` or `json` on stdout. |
 | `--report PATH` | none | Also write the JSON report to a file. |
@@ -907,8 +917,9 @@ Search order. The first file that exists is used. If more than one of the in-rep
 1. `--config PATH`
 2. `SKIPTRACE_CONFIG`
 3. `<repo>/skiptrace.json` (the file to commit; recommended)
-4. `<repo>/.skiptrace/config.json` (still accepted)
-5. none: built-in defaults, and commands come from expansion (section 5.2)
+4. `<repo>/.skiptrace.json` (accepted alternate)
+5. `<repo>/.skiptrace/config.json` (still accepted)
+6. none: built-in defaults (v1 still requires an explicit tests file path when using a config)
 
 `skiptrace.json` at the repository root is the low-friction default. It is visible in the tree, it does not require a `.skiptrace/` directory, and it is the only file an adopting repository has to add.
 
@@ -1097,7 +1108,7 @@ jobs:
   test:
     runs-on: [self-hosted, linux, x64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install skiptrace (pinned, checksum verified)
         run: |
@@ -1519,36 +1530,19 @@ skiptrace/
 
 ---
 
-## 10. Open questions
+## 10. Closed for this v1 (not open)
 
-Decisions L1 to L7 are settled and not repeated here. Each question below has a recommended default. If Besmir accepts the defaults, implementation can start. `DECISIONS.md` lists the same questions in the same order.
+Decisions L1–L7 and the items below are closed for `implement/v1-core`. Draft defaults that contradict them are not v1 behavior.
 
-1. **Q1. Go module dependencies.** Allow `golang.org/x/sys/unix` as the only dependency outside the standard library? Default: yes. The alternative is hand-written syscall numbers, constants, and structs per architecture.
-2. **Q2. Config format.** Default: JSON with strict decoding (standard library). Alternative: TOML, which needs `github.com/BurntSushi/toml`.
-3. **Q3. Environment in the command key.** Default: `all-minus-denylist` with the built-in denylist in section 3.5. Alternative: `allowlist`, which skips more often and risks a wrong skip when an unlisted variable matters.
-4. **Q4. Network under fanotify, which cannot see sockets.** Default: `network.assume = "unknown"`. Only commands declared `"network": "none"` or `"allowed"` get reusable records under fanotify. Alternative: assume no network unless a command declares otherwise.
-5. **Q5. Helper deployment.** Default: RPM and DEB packages from Artifactory that install the helper as `root:skiptrace`, mode `0750`, with `cap_sys_admin+ep`. Alternatives: a `sudoers` entry for the helper only, or a systemd unit with `AmbientCapabilities=CAP_SYS_ADMIN`.
-6. **Q6. Helper mark type.** Default: `FAN_MARK_MOUNT` on each mount that holds a watched zone. Alternative: `FAN_MARK_FILESYSTEM` (4.20+), which also catches access through bind mounts but adds noise from the whole filesystem.
-7. **Q7. Exceptions to the shadow rule (R3).** Default: empty `shadow.ignore`, so a new file at the repository root reruns every command. Alternative: ship defaults such as root-level `*.md` and `docs/**`.
-8. **Q8. Reuse of failing results.** Default: no. Only `pass` records cause skips, and failed commands always rerun.
-9. **Q9. Flaky policy.** Default: `always-run` for any command with a flaky record among its last 20 records, and no automatic retry.
-10. **Q10. Shared store backends in v1.** Default: the local directory backend (also used with `actions/cache` and NFS) and plain HTTP `GET`/`PUT` (Artifactory generic repository). No S3 in v1.
-11. **Q11. Record signing.** Default: ed25519 signing on trusted CI, `require_signature: true` for shared stores, off for local stores.
-12. **Q12. Who writes the shared store.** Default: only `push` builds on the default branch. Pull requests are read-only.
-13. **Q13. Audit sampling.** Default: `audit.rate = 0.02` on default-branch builds, 0 on pull requests and locally.
-14. **Q14. seccomp user notification as a later observer.** It is unprivileged, scoped to the process tree, and sees negative lookups and Go binaries, which closes fanotify's blind spots without a privileged helper. Default: yes, as a v1.1 backend behind `--observer seccomp`. fanotify stays the default.
-15. **Q15. `LD_PRELOAD` shim timing.** Default: in v1, but last in the implementation order, for Python and Java only, and off unless `observer.allow_preload = true`.
-16. **Q16. Minimum kernels.** Default: helper on 4.18+ (RHEL 8), unprivileged fanotify on 5.13+ or 5.10.220+, strace wherever ptrace is allowed.
-17. **Q17. Gradle daemon.** Default: refuse to record Gradle commands that lack `--no-daemon` or `org.gradle.daemon=false`. Alternative: always run them.
-18. **Q18. Concurrency.** Default: `jobs = NumCPU` under the helper and strace, forced to 1 under `fanotify-user`.
-19. **Q19. Python command granularity.** Default: one command per test directory. Alternative: one per test file, which selects more finely but starts the interpreter more often.
-20. **Q20. Retention.** Default: 8 newest records per command and up to 8 distinct input-set digests per command, at most 30 days (`gc.max_age = 720h`), with a weekly `skiptrace store gc` job.
-21. **Q21. Architectures.** Default: `linux/amd64` and `linux/arm64`.
-22. **Q22. Release signing for air-gapped use.** Default: `cosign sign-blob` with a KMS or HSM key and no transparency log, plus `rpmsign` for RPMs. Alternative: GPG only.
-23. **Q23. Overhead budget.** Default: fail-open as in section 1.5. `max_prepare` 5s, `max_ratio` 0.10, on exceed run every command and revoke planned skips. Alternative: a higher cap, or `--no-overhead-budget` as the default (not recommended).
-24. **Q24. Multiple branches.** Default: no per-branch store. Shared per-repository store outside the worktree, content-addressed matching, GC keeps up to 8 distinct input sets per command plus the newest 8 records. Alternative: in-tree `.skiptrace/store` only, or `store.scope: "worktree"`. Per-branch isolation is not offered in v1.
-25. **Q25. Adoption friction.** Default: `skiptrace run` with no config and no source or build-file edits; flags injected only on the launched argv (`-count=1`, `-p no:cacheprovider`, `--no-daemon`). `skiptrace.json` is optional. Alternative: require `expand --write` so the command list is always pinned in config.
-26. **Q26. Config file and always-run / always-skip.** Default: JSON `skiptrace.json` at the repo root (`.skiptrace/config.json` still accepted; two files is an error). No YAML in v1. `always_run` and `always_skip` are command selectors by name, cwd, and test root; `always_run` also matches recorded repo input paths. `always_run` wins. `always_skip` writes no record and is ignored in CI unless `always_skip_in_ci` is true. Path-as-input exclusion stays `ignore` / `shadow.ignore`.
+**Observers:** `fanotify-helper` and `strace` only (`auto` tries the helper when its fanotify probe succeeds, else strace, else fail closed). No `fanotify-user`, `preload`, or `LD_PRELOAD` in v1.
+
+**CLI:** `run`, `record`, `doctor`, `gc`, `version`. No `skiptrace init`.
+
+**Argv:** skiptrace does not inject `-count=1` or other flags. Commands come from the explicit tests file.
+
+**`always_run` / `always_skip`:** name and cwd selectors only. `always_run` wins. `always_skip` writes no record. No `always_skip_in_ci` and no always-run-by-recorded-input-path.
+
+**Helper marks:** the helper marks the target tree (inode marks), not `FAN_MARK_MOUNT` of the whole mount. Capability is `cap_sys_admin+ep` only.
 
 ---
 

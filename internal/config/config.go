@@ -1,0 +1,239 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/besmiralia/skiptrace/internal/model"
+)
+
+type Config struct {
+	Version    int           `json:"version"`
+	Store      Store         `json:"store"`
+	Tests      string        `json:"tests"` // path to explicit tests file (required)
+	Observer   ObserverCfg   `json:"observer"`
+	Env        EnvCfg        `json:"env"`
+	Flaky      FlakyCfg      `json:"flaky"`
+	GC         GCCfg         `json:"gc"`
+	Jobs       int           `json:"jobs"`
+	Ignore     []string      `json:"ignore"`
+	Outputs    []string      `json:"outputs"`
+	Overhead   OverheadCfg   `json:"overhead"`
+	AlwaysRun  []string      `json:"always_run"`
+	AlwaysSkip []string      `json:"always_skip"`
+}
+
+type OverheadCfg struct {
+	MaxPrepare string  `json:"max_prepare"`
+	MaxRatio   float64 `json:"max_ratio"`
+	OnExceed   string  `json:"on_exceed"`
+}
+
+type Store struct {
+	Path string `json:"path"`
+}
+
+type ObserverCfg struct {
+	Kind       string `json:"kind"`
+	HelperPath string `json:"helper_path"`
+	StracePath string `json:"strace_path"`
+}
+
+type EnvCfg struct {
+	Exclude []string `json:"exclude"`
+	Redact  []string `json:"redact"`
+}
+
+type FlakyCfg struct {
+	Window int `json:"window"`
+}
+
+type GCCfg struct {
+	KeepPerCommand int    `json:"keep_per_command"`
+	KeepInputSets  int    `json:"keep_input_sets"`
+	MaxAge         string `json:"max_age"`
+}
+
+type TestsFile struct {
+	Commands []model.Command `json:"commands"`
+}
+
+func Default() *Config {
+	return &Config{
+		Version: 1,
+		Tests:   "tests.json",
+		Observer: ObserverCfg{
+			Kind:       "auto",
+			HelperPath: "/usr/libexec/skiptrace/skiptrace-observer",
+			StracePath: "strace",
+		},
+		Env: EnvCfg{
+			Redact: []string{"*TOKEN*", "*SECRET*", "*PASSWORD*", "*PASSWD*", "*_KEY", "*CREDENTIAL*"},
+		},
+		Flaky: FlakyCfg{Window: model.FlakyWindow},
+		GC: GCCfg{
+			KeepPerCommand: 8,
+			KeepInputSets:  8,
+			MaxAge:         "720h",
+		},
+		Jobs: 1,
+		Ignore: []string{".git/**", ".skiptrace/**"},
+		Outputs: []string{"**/target/**", "**/build/**", "**/__pycache__/**"},
+		Overhead: OverheadCfg{
+			MaxPrepare: "5s",
+			MaxRatio:   0.10,
+			OnExceed:   "run-all",
+		},
+	}
+}
+
+func decodeJSON(b []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}
+
+func Load(path string) (*Config, error) {
+	cfg := Default()
+	if path == "" {
+		return cfg, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := decodeJSON(b, cfg); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if cfg.Version != 1 {
+		return nil, fmt.Errorf("unsupported config version %d", cfg.Version)
+	}
+	if cfg.Tests == "" {
+		return nil, fmt.Errorf("config must set tests: path to explicit tests file")
+	}
+	if cfg.Jobs < 1 {
+		cfg.Jobs = 1
+	}
+	if cfg.Flaky.Window == 0 {
+		cfg.Flaky.Window = model.FlakyWindow
+	}
+	return cfg, nil
+}
+
+// configSearchPaths is the in-repo search order after --config and SKIPTRACE_CONFIG (section 4.5).
+// `.skiptrace.json` at the repository root is also accepted (between root skiptrace.json and .skiptrace/config.json).
+func configSearchPaths(repoRoot string) []string {
+	return []string{
+		filepath.Join(repoRoot, "skiptrace.json"),
+		filepath.Join(repoRoot, ".skiptrace.json"),
+		filepath.Join(repoRoot, ".skiptrace", "config.json"),
+	}
+}
+
+// FindConfig returns at most one config path under repoRoot or an error if multiple exist.
+func FindConfig(repoRoot string) (string, error) {
+	var found []string
+	for _, p := range configSearchPaths(repoRoot) {
+		if _, err := os.Stat(p); err == nil {
+			found = append(found, p)
+		}
+	}
+	if len(found) > 1 {
+		return "", fmt.Errorf("multiple config files found (use --config): %s", strings.Join(found, ", "))
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	return "", nil
+}
+
+// ResolveConfigPath applies section 4.5 search order.
+func ResolveConfigPath(repoRoot, flagPath string) (string, error) {
+	if flagPath != "" {
+		return flagPath, nil
+	}
+	if env := os.Getenv("SKIPTRACE_CONFIG"); env != "" {
+		return env, nil
+	}
+	return FindConfig(repoRoot)
+}
+
+func LoadTests(testsPath, repoRoot string) ([]model.Command, error) {
+	if !filepath.IsAbs(testsPath) {
+		testsPath = filepath.Join(repoRoot, testsPath)
+	}
+	b, err := os.ReadFile(testsPath)
+	if err != nil {
+		return nil, fmt.Errorf("read tests file %s: %w", testsPath, err)
+	}
+	var tf TestsFile
+	if err := decodeJSON(b, &tf); err != nil {
+		return nil, fmt.Errorf("parse tests file: %w", err)
+	}
+	if len(tf.Commands) == 0 {
+		return nil, fmt.Errorf("tests file must list at least one command")
+	}
+	for i := range tf.Commands {
+		if tf.Commands[i].Cwd == "" {
+			tf.Commands[i].Cwd = "."
+		}
+		if tf.Commands[i].Name == "" {
+			return nil, fmt.Errorf("command %d missing name", i)
+		}
+		if len(tf.Commands[i].Argv) == 0 {
+			return nil, fmt.Errorf("command %q missing argv", tf.Commands[i].Name)
+		}
+	}
+	return tf.Commands, nil
+}
+
+func ResolveStorePath(cfg *Config, repoRoot string) string {
+	if cfg.Store.Path != "" {
+		if filepath.IsAbs(cfg.Store.Path) {
+			return cfg.Store.Path
+		}
+		return filepath.Join(repoRoot, cfg.Store.Path)
+	}
+	return filepath.Join(repoRoot, ".skiptrace", "store")
+}
+
+func RepoRoot(start string) (string, error) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir, nil
+		}
+		for _, p := range configSearchPaths(dir) {
+			if _, err := os.Stat(p); err == nil {
+				return dir, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return filepath.Abs(start)
+		}
+		dir = parent
+	}
+}
+
+func MatchGlob(pattern, path string) bool {
+	pattern = strings.ReplaceAll(pattern, "**", "§§")
+	pattern = strings.ReplaceAll(pattern, "*", "X")
+	pattern = strings.ReplaceAll(pattern, "§§", "**")
+	ok, _ := filepath.Match(pattern, path)
+	if ok {
+		return true
+	}
+	if strings.Contains(pattern, "**") {
+		prefix := strings.TrimSuffix(pattern, "/**")
+		return strings.HasPrefix(path, strings.TrimPrefix(prefix, "./"))
+	}
+	return false
+}

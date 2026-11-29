@@ -1,0 +1,127 @@
+package observe
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/besmiralia/skiptrace/internal/model"
+)
+
+// FanotifyHelper wraps cmd/skiptrace-observer when installed with cap_sys_admin+ep.
+type FanotifyHelper struct {
+	path string
+}
+
+func NewFanotifyHelper(path string) (*FanotifyHelper, error) {
+	if path == "" {
+		path = "/usr/libexec/skiptrace/skiptrace-observer"
+	}
+	return &FanotifyHelper{path: path}, nil
+}
+
+func (h *FanotifyHelper) Name() string { return "fanotify-helper" }
+
+func (h *FanotifyHelper) Probe(repoRoot string) error {
+	if _, err := os.Stat(h.path); err != nil {
+		return fmt.Errorf("helper missing: %w", err)
+	}
+	c := exec.Command(h.path, "--probe", repoRoot)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("helper probe: %w: %s", err, out)
+	}
+	return nil
+}
+
+const stEventPrefix = "STEVENT "
+
+func (h *FanotifyHelper) Run(ctx context.Context, cmd []string, dir string, env []string, repoRoot string) ([]model.Event, int, []byte, []byte, bool, []string, error) {
+	helper := exec.CommandContext(ctx, h.path, "--run", "--repo", repoRoot)
+	helper.Dir = dir
+	helper.Env = env
+	args := strings.Join(cmd, "\x00")
+	helper.Stdin = strings.NewReader(args + "\n")
+
+	var childStdout bytes.Buffer
+	var helperStderr bytes.Buffer
+	helper.Stdout = &childStdout
+	helper.Stderr = &helperStderr
+
+	if err := helper.Start(); err != nil {
+		return nil, 1, nil, nil, false, []string{"helper_start"}, err
+	}
+	err := helper.Wait()
+	exitCode := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+
+	childErr, events, complete, incomplete := parseHelperProtocol(helperStderr.Bytes(), repoRoot)
+	return events, exitCode, childStdout.Bytes(), childErr, complete, incomplete, nil
+}
+
+func parseHelperProtocol(stderr []byte, repoRoot string) (childStderr []byte, events []model.Event, complete bool, incomplete []string) {
+	complete = true
+	var child bytes.Buffer
+	for _, line := range strings.Split(string(stderr), "\n") {
+		if strings.HasPrefix(line, stEventPrefix) {
+			payload := strings.TrimPrefix(line, stEventPrefix)
+			if strings.HasPrefix(payload, "incomplete ") {
+				complete = false
+				incomplete = append(incomplete, strings.TrimPrefix(payload, "incomplete "))
+				continue
+			}
+			if strings.HasPrefix(payload, "open ") {
+				p := strings.TrimPrefix(payload, "open ")
+				if !filepath.IsAbs(p) {
+					p = filepath.Join(repoRoot, p)
+				}
+				events = append(events, model.Event{Kind: "open", Path: filepath.Clean(p)})
+				continue
+			}
+			if strings.HasPrefix(payload, "dir ") {
+				p := strings.TrimPrefix(payload, "dir ")
+				if !filepath.IsAbs(p) {
+					p = filepath.Join(repoRoot, p)
+				}
+				events = append(events, model.Event{Kind: "dir", Path: filepath.Clean(p)})
+				continue
+			}
+			complete = false
+			incomplete = append(incomplete, "unknown_stevent")
+			continue
+		}
+		if line != "" {
+			child.WriteString(line)
+			child.WriteByte('\n')
+		}
+	}
+	if len(events) == 0 && complete {
+		complete = false
+		incomplete = append(incomplete, "no_events")
+	}
+	return child.Bytes(), events, complete, incomplete
+}
+
+func (h *FanotifyHelper) Close() error { return nil }
+
+func FanotifyIntegrationEnabled() bool {
+	path := "/usr/libexec/skiptrace/skiptrace-observer"
+	if p := os.Getenv("SKIPTRACE_OBSERVER"); p != "" {
+		path = p
+	}
+	h, err := NewFanotifyHelper(path)
+	if err != nil {
+		return false
+	}
+	return h.Probe(os.TempDir()) == nil
+}

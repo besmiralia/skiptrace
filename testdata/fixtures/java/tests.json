@@ -1,0 +1,10 @@
+{
+  "commands": [
+    {
+      "name": "java/unit",
+      "argv": ["sh", "-c", "cd src && javac App.java AppTest.java && java AppTest"],
+      "cwd": ".",
+      "lang": ["java"]
+    }
+  ]
+}

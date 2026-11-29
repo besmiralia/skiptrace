@@ -1,0 +1,10 @@
+{
+  "commands": [
+    {
+      "name": "py/unit",
+      "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+      "cwd": ".",
+      "lang": ["python"]
+    }
+  ]
+}
