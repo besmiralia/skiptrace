@@ -36,7 +36,7 @@ Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget de
 7. Edge cases
 8. Testing strategy for the tool
 9. Repository name and project structure
-10. Open questions
+10. Closed for this v1
 
 Sections 1.5, 3.15, 4.5.1, and 5.2 cover the overhead budget, branch switching, `always_run` / `always_skip`, and adoption.
 
@@ -1108,7 +1108,7 @@ jobs:
   test:
     runs-on: [self-hosted, linux, x64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install skiptrace (pinned, checksum verified)
         run: |
@@ -1530,36 +1530,19 @@ skiptrace/
 
 ---
 
-## 10. Open questions
+## 10. Closed for this v1 (not open)
 
-Decisions L1 to L7 are settled and not repeated here. Each question below has a recommended default. If Besmir accepts the defaults, implementation can start. `DECISIONS.md` lists the same questions in the same order.
+Decisions L1–L7 and the items below are closed for `implement/v1-core`. Draft defaults that contradict them are not v1 behavior.
 
-1. **Q1. Go module dependencies.** Allow `golang.org/x/sys/unix` as the only dependency outside the standard library? Default: yes. The alternative is hand-written syscall numbers, constants, and structs per architecture.
-2. **Q2. Config format.** Default: JSON with strict decoding (standard library). Alternative: TOML, which needs `github.com/BurntSushi/toml`.
-3. **Q3. Environment in the command key.** Default: `all-minus-denylist` with the built-in denylist in section 3.5. Alternative: `allowlist`, which skips more often and risks a wrong skip when an unlisted variable matters.
-4. **Q4. Network under fanotify, which cannot see sockets.** Default: `network.assume = "unknown"`. Only commands declared `"network": "none"` or `"allowed"` get reusable records under fanotify. Alternative: assume no network unless a command declares otherwise.
-5. **Q5. Helper deployment.** Default: RPM and DEB packages from Artifactory that install the helper as `root:skiptrace`, mode `0750`, with `cap_sys_admin+ep`. Alternatives: a `sudoers` entry for the helper only, or a systemd unit with `AmbientCapabilities=CAP_SYS_ADMIN`.
-6. **Q6. Helper mark type.** Default: `FAN_MARK_MOUNT` on each mount that holds a watched zone. Alternative: `FAN_MARK_FILESYSTEM` (4.20+), which also catches access through bind mounts but adds noise from the whole filesystem.
-7. **Q7. Exceptions to the shadow rule (R3).** Default: empty `shadow.ignore`, so a new file at the repository root reruns every command. Alternative: ship defaults such as root-level `*.md` and `docs/**`.
-8. **Q8. Reuse of failing results.** Default: no. Only `pass` records cause skips, and failed commands always rerun.
-9. **Q9. Flaky policy.** Default: `always-run` for any command with a flaky record among its last 20 records, and no automatic retry.
-10. **Q10. Shared store backends in v1.** Default: the local directory backend (also used with `actions/cache` and NFS) and plain HTTP `GET`/`PUT` (Artifactory generic repository). No S3 in v1.
-11. **Q11. Record signing.** Default: ed25519 signing on trusted CI, `require_signature: true` for shared stores, off for local stores.
-12. **Q12. Who writes the shared store.** Default: only `push` builds on the default branch. Pull requests are read-only.
-13. **Q13. Audit sampling.** Default: `audit.rate = 0.02` on default-branch builds, 0 on pull requests and locally.
-14. **Q14. seccomp user notification as a later observer.** It is unprivileged, scoped to the process tree, and sees negative lookups and Go binaries, which closes fanotify's blind spots without a privileged helper. Default: yes, as a v1.1 backend behind `--observer seccomp`. fanotify stays the default.
-15. **Q15. `LD_PRELOAD` shim timing.** Default: in v1, but last in the implementation order, for Python and Java only, and off unless `observer.allow_preload = true`.
-16. **Q16. Minimum kernels.** Default: helper on 4.18+ (RHEL 8), unprivileged fanotify on 5.13+ or 5.10.220+, strace wherever ptrace is allowed.
-17. **Q17. Gradle daemon.** Default: refuse to record Gradle commands that lack `--no-daemon` or `org.gradle.daemon=false`. Alternative: always run them.
-18. **Q18. Concurrency.** Default: `jobs = NumCPU` under the helper and strace, forced to 1 under `fanotify-user`.
-19. **Q19. Python command granularity.** Default: one command per test directory. Alternative: one per test file, which selects more finely but starts the interpreter more often.
-20. **Q20. Retention.** Default: 8 newest records per command and up to 8 distinct input-set digests per command, at most 30 days (`gc.max_age = 720h`), with a weekly `skiptrace store gc` job.
-21. **Q21. Architectures.** Default: `linux/amd64` and `linux/arm64`.
-22. **Q22. Release signing for air-gapped use.** Default: `cosign sign-blob` with a KMS or HSM key and no transparency log, plus `rpmsign` for RPMs. Alternative: GPG only.
-23. **Q23. Overhead budget — closed.** Default: fail-open as in section 1.5. `max_prepare` `5s` (preparation only), `max_ratio` `0.10`, `on_exceed` `run-all`. Configurable in `skiptrace.json` and via `--overhead-budget` / `--no-overhead-budget` on `run` and `record`. Large repos may raise `max_prepare`.
-24. **Q24. Multiple branches.** Default: no per-branch store. Shared per-repository store outside the worktree, content-addressed matching, GC keeps up to 8 distinct input sets per command plus the newest 8 records. Alternative: in-tree `.skiptrace/store` only, or `store.scope: "worktree"`. Per-branch isolation is not offered in v1.
-25. **Q25. Adoption friction.** Default: `skiptrace run` with no config and no source or build-file edits; flags injected only on the launched argv (`-count=1`, `-p no:cacheprovider`, `--no-daemon`). `skiptrace.json` is optional. Alternative: require `expand --write` so the command list is always pinned in config.
-26. **Q26. Config file and always-run / always-skip.** Default: JSON `skiptrace.json` at the repo root (`.skiptrace/config.json` still accepted; two files is an error). No YAML in v1. `always_run` and `always_skip` are command selectors by name, cwd, and test root; `always_run` also matches recorded repo input paths. `always_run` wins. `always_skip` writes no record and is ignored in CI unless `always_skip_in_ci` is true. Path-as-input exclusion stays `ignore` / `shadow.ignore`.
+**Observers:** `fanotify-helper` and `strace` only (`auto` tries the helper when its fanotify probe succeeds, else strace, else fail closed). No `fanotify-user`, `preload`, or `LD_PRELOAD` in v1.
+
+**CLI:** `run`, `record`, `doctor`, `gc`, `version`. No `skiptrace init`.
+
+**Argv:** skiptrace does not inject `-count=1` or other flags. Commands come from the explicit tests file.
+
+**`always_run` / `always_skip`:** name and cwd selectors only. `always_run` wins. `always_skip` writes no record. No `always_skip_in_ci` and no always-run-by-recorded-input-path.
+
+**Helper marks:** the helper marks the target tree (inode marks), not `FAN_MARK_MOUNT` of the whole mount. Capability is `cap_sys_admin+ep` only.
 
 ---
 

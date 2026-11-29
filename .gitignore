@@ -1,5 +1,5 @@
 .skiptrace/
 **/__pycache__/
 *.class
-skiptrace
-skiptrace-observer
+/skiptrace
+/skiptrace-observer
