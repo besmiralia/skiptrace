@@ -14,30 +14,30 @@ type Observer interface {
 	Close() error
 }
 
-type SerialOnly struct {
-	inner Observer
-}
-
-func (s *SerialOnly) Name() string { return s.inner.Name() }
-func (s *SerialOnly) Probe(repoRoot string) error { return s.inner.Probe(repoRoot) }
-func (s *SerialOnly) Run(ctx context.Context, cmd []string, dir string, env []string, repoRoot string) ([]model.Event, int, []byte, []byte, bool, []string, error) {
-	return s.inner.Run(ctx, cmd, dir, env, repoRoot)
-}
-func (s *SerialOnly) Close() error { return s.inner.Close() }
-
 func CgroupAttributionAvailable() bool {
-	// v1: parallel only when cgroup attribution is actually available; default serial.
 	return false
 }
 
+// Select picks an observer. Fake is test-only (kind "fake"). Auto never uses FakeObserver.
 func Select(kind, helperPath, stracePath, repoRoot string) (Observer, error) {
 	switch kind {
 	case "fake":
 		return NewFake(), nil
 	case "strace":
-		return NewStrace(stracePath), nil
+		s := NewStrace(stracePath)
+		if s.Probe(repoRoot) != nil {
+			return NewIncomplete("strace_unavailable"), nil
+		}
+		return s, nil
 	case "fanotify-helper":
-		return NewFanotifyHelper(helperPath)
+		h, err := NewFanotifyHelper(helperPath)
+		if err != nil {
+			return NewIncomplete("helper_missing"), nil
+		}
+		if h.Probe(repoRoot) != nil {
+			return NewIncomplete("helper_probe_failed"), nil
+		}
+		return h, nil
 	case "auto":
 		if h, err := NewFanotifyHelper(helperPath); err == nil && h.Probe(repoRoot) == nil {
 			return h, nil
@@ -46,13 +46,13 @@ func Select(kind, helperPath, stracePath, repoRoot string) (Observer, error) {
 		if s.Probe(repoRoot) == nil {
 			return s, nil
 		}
-		return NewFake(), nil
+		return NewIncomplete("observer_unavailable"), nil
 	default:
 		s := NewStrace(stracePath)
 		if s.Probe(repoRoot) == nil {
 			return s, nil
 		}
-		return NewFake(), nil
+		return NewIncomplete("observer_unavailable"), nil
 	}
 }
 

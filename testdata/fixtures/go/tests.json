@@ -4,8 +4,7 @@
       "name": "go/pkg",
       "argv": ["go", "test", "./pkg"],
       "cwd": ".",
-      "lang": ["go"],
-      "witness": ["pkg/a.go", "pkg/a_test.go"]
+      "lang": ["go"]
     }
   ]
 }

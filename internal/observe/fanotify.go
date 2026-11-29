@@ -67,10 +67,6 @@ func (h *FanotifyHelper) Run(ctx context.Context, cmd []string, dir string, env 
 	}
 
 	events, complete, incomplete := parseHelperEvents(outBuf.String(), repoRoot)
-	if len(events) == 0 {
-		complete = false
-		incomplete = append(incomplete, "no_events")
-	}
 	if !complete {
 		return events, exitCode, []byte(errBuf.String()), []byte(errBuf.String()), false, incomplete, nil
 	}
@@ -86,6 +82,10 @@ func parseHelperEvents(out, repoRoot string) ([]model.Event, bool, []string) {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
+		}
+		if strings.HasPrefix(line, "incomplete ") {
+			complete = false
+			incomplete = append(incomplete, strings.TrimPrefix(line, "incomplete "))
 		}
 		if strings.HasPrefix(line, "overflow") {
 			complete = false

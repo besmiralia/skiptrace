@@ -116,7 +116,11 @@ func cmdRecord(args []string) int {
 		if it.Recorded {
 			rec = " recorded"
 		}
-		fmt.Printf("PASS %s%s\n", it.Name, rec)
+		if it.Passed {
+			fmt.Printf("PASS %s%s\n", it.Name, rec)
+		} else {
+			fmt.Printf("FAIL %s (exit %d)%s\n", it.Name, it.ExitCode, rec)
+		}
 	}
 	return res.ExitCode
 }

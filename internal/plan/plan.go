@@ -42,6 +42,14 @@ func Plan(cmd model.Command, st *store.Local, repoRoot string, hmacKey []byte, c
 		return nil, err
 	}
 	item := &Item{Command: cmd, Decision: DecisionRun, Reason: "no_record", Key: key}
+	applyAlways(cmd, cfg, item)
+	if item.Reason == "always_skip" {
+		item.Decision = DecisionSkip
+		return item, nil
+	}
+	if item.Reason == "always_run" {
+		return item, nil
+	}
 
 	recs, err := st.List(key)
 	if err != nil {

@@ -25,7 +25,7 @@ func TestOverheadBudgetForcesRunAll(t *testing.T) {
 }`), 0644)
 	input := filepath.Join(dir, "input.txt")
 	_ = os.WriteFile(input, []byte("x"), 0644)
-	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":".","witness":["input.txt"]}]}`), 0644)
+	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":"."}]}`), 0644)
 
 	ctx := context.Background()
 	_, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "record"})
@@ -64,7 +64,7 @@ func TestRaisedBudgetAllowsSkip(t *testing.T) {
   "observer": { "kind": "fake" }
 }`), 0644)
 	_ = os.WriteFile(filepath.Join(dir, "input.txt"), []byte("x"), 0644)
-	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":".","witness":["input.txt"]}]}`), 0644)
+	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":"."}]}`), 0644)
 	ctx := context.Background()
 	_, _ = engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "record"})
 	res, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "run"})

@@ -12,7 +12,6 @@ import (
 
 	"github.com/besmiralia/skiptrace/internal/config"
 	"github.com/besmiralia/skiptrace/internal/envkey"
-	"github.com/besmiralia/skiptrace/internal/model"
 	"github.com/besmiralia/skiptrace/internal/observe"
 	"github.com/besmiralia/skiptrace/internal/overhead"
 	"github.com/besmiralia/skiptrace/internal/plan"
@@ -125,6 +124,7 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 
 	for _, cmd := range commands {
 		item, err := plan.Plan(cmd, st, repoRoot, hmacKey, cfg, toolchain)
+		// always_skip handled in Plan
 		if err != nil {
 			return nil, err
 		}
@@ -151,6 +151,9 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 
 	needRun := opts.Mode == "record"
 	for _, item := range plans {
+		if item.Reason == "always_skip" {
+			continue
+		}
 		if item.Decision != plan.DecisionSkip {
 			needRun = true
 			break
@@ -166,9 +169,8 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		return nil, err
 	}
 	observerReady := candidate.Probe(repoRoot) == nil
-	if opts.Mode == "run" && !observerReady {
+	if opts.Mode == "run" && needRun && !observerReady {
 		revokeSkips(plans, "observer_incomplete")
-		needRun = true
 	}
 
 	var obs observe.Observer
@@ -185,8 +187,6 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	} else {
 		_ = candidate.Close()
 	}
-
-	forceRunAll := false
 
 	parallel := cfg.Jobs > 1 && observe.CgroupAttributionAvailable()
 	if !parallel {
@@ -206,11 +206,11 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	for idx, cmd := range commands {
 		item := plans[idx]
 		cr := &CommandResult{Name: cmd.Name, Decision: item.Decision, Reason: item.Reason}
-		if forceRunAll && item.Decision == plan.DecisionSkip {
-			item.Decision = plan.DecisionRun
-			item.Reason = "observer_incomplete"
-			cr.Decision = item.Decision
-			cr.Reason = item.Reason
+		if item.Reason == "always_skip" {
+			cr.Skipped = true
+			cr.Passed = true
+			rr.Items = append(rr.Items, cr)
+			continue
 		}
 		if item.Decision == plan.DecisionSkip && opts.Mode != "record" {
 			cr.Skipped = true
@@ -224,15 +224,6 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 
 		cwd := filepath.Join(repoRoot, filepath.FromSlash(cmd.Cwd))
 		childEnv := os.Environ()
-		if f, ok := obs.(*observe.FakeObserver); ok && len(cmd.Witness) > 0 {
-			var ev []model.Event
-			for _, w := range cmd.Witness {
-				abs := filepath.Join(repoRoot, filepath.FromSlash(w))
-				ev = append(ev, model.Event{Kind: "open", Path: abs})
-				ev = append(ev, model.Event{Kind: "dir", Path: filepath.Dir(abs)})
-			}
-			f.SetScript(strings.Join(cmd.Argv, "\x00"), ev)
-		}
 		start := time.Now()
 		events, exitCode, stdout, stderr, complete, incomplete, runErr := obs.Run(ctx, cmd.Argv, cwd, childEnv, repoRoot)
 		elapsed := time.Since(start)
@@ -249,7 +240,8 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 			allOK = false
 		}
 
-		if opts.Mode == "record" || (cr.Passed && !opts.ReadOnly) {
+		writeRecord := opts.Mode == "record" || (!opts.ReadOnly && complete && (cr.Passed || exitCode != 0))
+		if writeRecord {
 			b := record.NewBuilder(repoRoot, cfg)
 			b.Observer = obs.Name()
 			b.Kernel = kernelRelease()
@@ -265,7 +257,7 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 			if err != nil {
 				return nil, err
 			}
-			if rec.Observer.Complete && rec.Result.Status == "pass" {
+			if rec.Observer.Complete && (rec.Result.Status == "pass" || rec.Result.Status == "fail") {
 				if err := st.WriteRecord(rec); err == nil {
 					cr.Recorded = true
 				}

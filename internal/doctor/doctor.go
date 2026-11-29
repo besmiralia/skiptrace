@@ -32,7 +32,7 @@ func Probe(repoRoot string) *DoctorReport {
 	r := &DoctorReport{
 		Platform: runtime.GOOS + "/" + runtime.GOARCH,
 		HelperPath: "/usr/libexec/skiptrace/skiptrace-observer",
-		FakeOK:   true,
+		FakeOK:   false,
 		CgroupParallel: observe.CgroupAttributionAvailable(),
 	}
 	if k := kernelRelease(); k != "" {
@@ -54,9 +54,8 @@ func Probe(repoRoot string) *DoctorReport {
 			r.Recommended = "strace"
 		}
 	}
-	r.WorkingObservers = append(r.WorkingObservers, "fake")
 	if r.Recommended == "" {
-		r.Recommended = "fake"
+		r.Recommended = "none"
 	}
 	return r
 }

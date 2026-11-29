@@ -69,11 +69,10 @@ type Mismatch struct {
 }
 
 type Command struct {
-	Name    string   `json:"name"`
-	Argv    []string `json:"argv"`
-	Cwd     string   `json:"cwd"`
-	Lang    []string `json:"lang,omitempty"`
-	Witness []string `json:"witness,omitempty"` // harness-only paths for fake observer
+	Name string   `json:"name"`
+	Argv []string `json:"argv"`
+	Cwd  string   `json:"cwd"`
+	Lang []string `json:"lang,omitempty"`
 }
 
 func CanonicalJSON(v any) ([]byte, error) {

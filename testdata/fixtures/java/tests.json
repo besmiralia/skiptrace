@@ -4,8 +4,7 @@
       "name": "java/unit",
       "argv": ["sh", "-c", "cd src && javac App.java AppTest.java && java AppTest"],
       "cwd": ".",
-      "lang": ["java"],
-      "witness": ["src/App.java", "src/AppTest.java"]
+      "lang": ["java"]
     }
   ]
 }

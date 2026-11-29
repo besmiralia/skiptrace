@@ -51,6 +51,35 @@ func TestFlakyNeverSkip(t *testing.T) {
 	}
 }
 
+func TestCompleteFailBlocksLaterSkip(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenLocal(filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := st.HMACKey()
+	cfg := config.Default()
+	env := envkey.BuildEnvMap(key, &cfg.Env)
+	cmd := model.Command{Name: "unit", Argv: []string{"false"}, Cwd: "."}
+	b := record.NewBuilder(dir, cfg)
+	b.Observer = "fake"
+	failRec, _ := b.Build(cmd, env, 1, time.Millisecond, nil, nil, "")
+	failRec.Result.Status = "fail"
+	failRec.Observer.Complete = true
+	_ = st.WriteRecord(failRec)
+	b2 := record.NewBuilder(dir, cfg)
+	passRec, _ := b2.Build(cmd, env, 0, time.Millisecond, nil, nil, "")
+	passRec.Observer.Complete = true
+	_ = st.WriteRecord(passRec)
+	item, err := plan.Plan(cmd, st, dir, key, cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Decision != plan.DecisionRun || item.Reason != "flaky" {
+		t.Fatalf("want flaky run, got %s %s", item.Decision, item.Reason)
+	}
+}
+
 func TestUnchangedInputsSkip(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "input.txt")

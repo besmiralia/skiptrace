@@ -141,6 +141,13 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 		switch e.Kind {
 		case "open", "exec", "access":
 			if e.Path != "" {
+				fi, statErr := os.Stat(e.Path)
+				if statErr == nil && fi.IsDir() {
+					if err := addDir(e.Path); err != nil {
+						b.MarkIncomplete("hash_error")
+					}
+					continue
+				}
 				if err := addFile(e.Path); err != nil {
 					b.MarkIncomplete("hash_error")
 				}

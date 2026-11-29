@@ -43,10 +43,14 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 	if ok {
 		events = append(events, script...)
 	} else {
-		// Best-effort: walk argv for file paths under repo
+		// Test-only fake: treat existing argv path arguments as opens (not from config).
 		for _, a := range cmd {
-			if filepath.IsAbs(a) && strings.HasPrefix(a, repoRoot) {
-				events = append(events, model.Event{Kind: "open", Path: a})
+			p := a
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				events = append(events, model.Event{Kind: "open", Path: filepath.Clean(p)})
 			}
 		}
 	}
@@ -54,13 +58,13 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 	c.Dir = dir
 	c.Env = env
-	var stdout, stderr strings.Builder
-	c.Stdout = &stdout
-	c.Stderr = &stderr
-	err := c.Run()
+	var outBuf, errBuf strings.Builder
+	c.Stdout = &outBuf
+	c.Stderr = &errBuf
+	runErr := c.Run()
 	exitCode := 0
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
+	if runErr != nil {
+		if ee, ok := runErr.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()
 		} else if ctx.Err() != nil {
 			exitCode = 1
@@ -69,10 +73,12 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 		}
 	}
 	complete := true
+	var inc []string
 	if os.Getenv("SKIPTRACE_FAKE_INCOMPLETE") == "1" {
 		complete = false
+		inc = []string{"fake_incomplete"}
 	}
-	return events, exitCode, []byte(stdout.String()), []byte(stderr.String()), complete, []string{"fake_incomplete"}, nil
+	return events, exitCode, []byte(outBuf.String()), []byte(errBuf.String()), complete, inc, nil
 }
 
 func (f *FakeObserver) Close() error { return nil }
