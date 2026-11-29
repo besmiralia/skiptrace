@@ -5,6 +5,11 @@ version: 2
 
 project_name: skiptrace
 
+git:
+  # The Actions ref. A push to main moves it, and it is not a version.
+  ignore_tags:
+    - ^latest$
+
 builds:
   - id: skiptrace
     main: ./cmd/skiptrace
