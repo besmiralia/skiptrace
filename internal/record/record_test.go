@@ -82,6 +82,73 @@ func TestSiblingPrefixNotAnInput(t *testing.T) {
 	}
 }
 
+func TestJSLockfileChangeInvalidatesCommandThatDidNotOpenIt(t *testing.T) {
+	for _, name := range []string{"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, "app.js")
+			if err := os.WriteFile(src, []byte("function hello(){return 1}\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(dir, name)
+			if err := os.WriteFile(lock, []byte("v1\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Default()
+			b := record.NewBuilder(dir, cfg)
+			b.Observer = "strace"
+			b.AddEvents(model.Event{Kind: "open", Path: src})
+			cmd := model.Command{Name: "go/pkg", Argv: []string{"go", "test", "./pkg"}, Cwd: "."}
+			rec, err := b.Build(cmd, map[string]string{}, 0, time.Millisecond, nil, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, in := range rec.Inputs {
+				if in.Kind == "file" && strings.HasSuffix(in.Path, name) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("%s was not recorded for a command that did not open it", name)
+			}
+			if err := os.WriteFile(lock, []byte("v2\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			m, err := record.FirstMismatch(dir, cfg, rec.Inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m == nil {
+				t.Fatalf("editing %s must invalidate the command", name)
+			}
+		})
+	}
+}
+
+func TestAbsentJSLockfileIsNotAnInput(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "app.js")
+	if err := os.WriteFile(src, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	b := record.NewBuilder(dir, cfg)
+	b.AddEvents(model.Event{Kind: "open", Path: src})
+	cmd := model.Command{Name: "t", Argv: []string{"true"}, Cwd: "."}
+	rec, err := b.Build(cmd, map[string]string{}, 0, time.Millisecond, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range rec.Inputs {
+		base := strings.TrimPrefix(in.Path, "repo:")
+		switch base {
+		case "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock":
+			t.Fatalf("missing %s stored as an input: %+v", base, in)
+		}
+	}
+}
+
 func TestIncompleteObserverNeverStoredAsComplete(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

@@ -26,8 +26,15 @@ var (
 	reResumed       = regexp.MustCompile(`<\s*\.\.\.\s+(\w+)`)
 	reResumedOpenAt = regexp.MustCompile(`(?i)<\.\.\.\s+openat(?:2)?\s+resumed>\s*"((?:\\.|[^"\\])*)"`)
 	reSuffixEq      = regexp.MustCompile(`=\s*(-?\d+)\s*$`)
-	reIoUring       = regexp.MustCompile(`io_uring_setup`)
+	// flags= is numeric under strace -X raw (0x10000) and may be symbolic otherwise.
+	reIoUringFlags = regexp.MustCompile(`io_uring_setup\([^,]+,\s*\{flags=(0x[0-9a-fA-F]+|\d+|[^,}]+)`)
 )
+
+// IORING_SETUP_SQPOLL is the ring libuv uses for file operations. Those opens
+// never appear as openat, so strace cannot record them. Libuv's other ring
+// (flags without this bit, entries 256) only batches epoll and leaves file
+// opens on openat. Node 24 creates that epoll ring in every process.
+const ioringSetupSQPOLL = 2
 
 type straceParser struct {
 	cwd        map[int]string
@@ -87,6 +94,23 @@ func stripStraceLine(line string) string {
 		return strings.TrimSpace(line[len(m[0]):])
 	}
 	return line
+}
+
+// ioUringHidesOpens reports a ring that can submit file operations strace
+// will not see as openat. A setup whose flags cannot be read fails closed.
+func ioUringHidesOpens(line string) bool {
+	if !strings.Contains(line, "io_uring_setup") {
+		return false
+	}
+	m := reIoUringFlags.FindStringSubmatch(line)
+	if len(m) < 2 {
+		return true
+	}
+	flags, err := strconv.ParseUint(m[1], 0, 64)
+	if err != nil {
+		return true
+	}
+	return flags&ioringSetupSQPOLL != 0
 }
 
 func (p *straceParser) pidFromLine(line string) int {
@@ -169,7 +193,7 @@ func (p *straceParser) handleLine(raw string) []model.Event {
 		}
 	}
 	var ev []model.Event
-	if reIoUring.MatchString(line) {
+	if ioUringHidesOpens(line) {
 		p.incomplete = append(p.incomplete, "io_uring")
 	}
 	if m := reChdirFull.FindStringSubmatch(line); len(m) >= 2 {

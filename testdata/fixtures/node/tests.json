@@ -1,0 +1,28 @@
+{
+  "commands": [
+    {
+      "name": "node/node",
+      "argv": ["node", "--test", "test/app.test.js"],
+      "cwd": ".",
+      "lang": ["node"]
+    },
+    {
+      "name": "node/npm",
+      "argv": ["npm", "test"],
+      "cwd": ".",
+      "lang": ["node"]
+    },
+    {
+      "name": "node/pnpm",
+      "argv": ["pnpm", "test"],
+      "cwd": ".",
+      "lang": ["node"]
+    },
+    {
+      "name": "node/yarn",
+      "argv": ["yarn", "test"],
+      "cwd": ".",
+      "lang": ["node"]
+    }
+  ]
+}

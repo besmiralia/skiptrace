@@ -179,6 +179,8 @@ The same idea for Go is one command per package. Pass `-count=1` so Go's test ca
 
 `go.mod` and `go.sum` at the repository root are recorded as inputs of every command when those files exist, so a module change reruns the list.
 
+`package.json`, `package-lock.json`, `pnpm-lock.yaml`, and `yarn.lock` at the repository root are recorded the same way. Editing `package-lock.json` reruns every command, including a command that never opens the lockfile. A pnpm or Yarn lockfile change does too. Yarn Classic and Yarn Berry both use `yarn.lock`.
+
 Generated trees are not inputs. The defaults ignore `.git/**` and `.skiptrace/**`, and they do not record `**/target/**`, `**/build/**`, or `**/__pycache__/**`. A command that only opens class files or build output will not notice a source edit. Keep compile and test in the same command when the tests do not open the sources themselves:
 
 ```json
@@ -272,6 +274,43 @@ Java with Maven, one command per module so a change in `core` does not rerun `ap
 ```
 
 `-o` is Maven's offline switch. Resolve dependencies once before relying on it. A repository with no Maven build can compile and run in one command, as the Java fixture does.
+
+Node 24. `npm test`, `pnpm test`, and `yarn test` run the `test` script in a child process, and that process stays in the trace. One entry per area keeps an untouched area skipped. Files the test opens under `node_modules` are inputs, so leave that directory out of `ignore` and `outputs`. Use a one-shot script. A watch process keeps reading after the command skiptrace is tracing has finished.
+
+```json
+{
+  "commands": [
+    {
+      "name": "node/orders",
+      "argv": ["npm", "test"],
+      "cwd": "orders"
+    },
+    {
+      "name": "node/billing",
+      "argv": ["pnpm", "test"],
+      "cwd": "billing"
+    }
+  ]
+}
+```
+
+`yarn test` is the same shape. The checked-in Node fixture runs Yarn Classic (1.x). Yarn Berry (2 and later) also works: its `yarn test` runs the script in a child, and the fixture calls it as `corepack yarn@4.12.0 test` so the Berry `yarn.lock` stays the one on disk.
+
+TypeScript on Node 24 is the same command with a `.ts` file. Node strips the types and opens the source, so an edit to that file reruns the command:
+
+```json
+{
+  "commands": [
+    {
+      "name": "ts/unit",
+      "argv": ["node", "--test", "test/app.test.ts"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+`npm test` can point at that same `node --test` script. Type stripping drops `import type` and does not open that module. Put `tsc --noEmit` in the same argv when a type-only change must rerun the command. When the tests run JavaScript that `tsc` emitted, keep `tsc` in that argv too, and list the emit directory in `outputs` (for example `dist/**`).
 
 Any other program works the same way. `argv` is whatever you already use in CI, split into one entry per area you want to skip independently: `npm test`, `cargo test -p orders`, `go test ./pkg/a`.
 

@@ -82,6 +82,34 @@ func TestStraceParserPIDPrefix(t *testing.T) {
 	}
 }
 
+func TestStraceParserEpollIoUringStaysComplete(t *testing.T) {
+	p := newStraceParser("/work/repo")
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/app.js", O_RDONLY) = 4`)
+	// Node's libuv epoll ring: entries 256, IORING_SETUP_NO_SQARRAY (0x10000).
+	p.handleLine(`1001 io_uring_setup(256, {flags=0x10000, sq_entries=256}) = 5`)
+	if !p.observationComplete() {
+		t.Fatalf("epoll io_uring ring marked incomplete: %v", p.incomplete)
+	}
+}
+
+func TestStraceParserSQPOLLIoUringIsIncomplete(t *testing.T) {
+	p := newStraceParser("/work/repo")
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/app.js", O_RDONLY) = 4`)
+	p.handleLine(`1001 io_uring_setup(64, {flags=0x10002, sq_entries=64}) = 5`)
+	if p.observationComplete() {
+		t.Fatal("SQPOLL io_uring ring must not be stored")
+	}
+}
+
+func TestStraceParserUnparsedIoUringFlagsAreIncomplete(t *testing.T) {
+	p := newStraceParser("/work/repo")
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/app.js", O_RDONLY) = 4`)
+	p.handleLine(`1001 io_uring_setup(64, {flags=IORING_SETUP_SQPOLL, sq_entries=64}) = 5`)
+	if p.observationComplete() {
+		t.Fatal("unparsed io_uring flags must not be stored")
+	}
+}
+
 func TestStraceParserUnfinishedResumed(t *testing.T) {
 	p := newStraceParser("/tmp/proj")
 	p.handleLine(`55 openat(AT_FDCWD, "x.go", O_RDONLY) <unfinished ...>`)

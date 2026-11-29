@@ -1,0 +1,11 @@
+{
+  "name": "fixture-typescript",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "test": "node --test test/app.test.ts"
+  }
+}

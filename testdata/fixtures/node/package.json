@@ -1,0 +1,10 @@
+{
+  "name": "fixture-node",
+  "private": true,
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "test": "node --test test/app.test.js"
+  }
+}
