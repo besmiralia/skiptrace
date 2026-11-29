@@ -1,20 +1,293 @@
 # skiptrace
 
-Test impact analysis for Linux: record file inputs, skip unchanged passing commands.
+skiptrace runs the test commands you list, remembers the files each one read, and on the next run skips a command whose inputs are unchanged. It skips a whole command, never a single test inside that command. A command runs whenever skiptrace is not sure: no earlier passing run, a changed file, a recent failure, or no way to watch file access.
 
-## v1 CLI
+It is a local Linux tool. There is no service, account, or upload. Records stay in a directory in the repository (`.skiptrace/store` by default).
+
+## Install
+
+Build the binary from this repository. It needs Go 1.27.
 
 ```bash
 go build -o skiptrace ./cmd/skiptrace
-skiptrace doctor
-skiptrace record --config skiptrace.json
-skiptrace run --config skiptrace.json
-skiptrace gc --config skiptrace.json
 ```
 
-Config is **JSON** only: primary name `skiptrace.json` at the repository root. Search order matches [docs/spec.md](docs/spec.md) section 4.5 (`--config`, `SKIPTRACE_CONFIG`, `skiptrace.json`, `.skiptrace.json`, `.skiptrace/config.json`). Explicit test commands live in the path set by `tests` (typically `tests.json`). No auto-discovery.
+Put `skiptrace` on `PATH`. File access is watched with `strace`, which must be installed, or with the `skiptrace-observer` helper when that helper is installed and allowed to run. `skiptrace doctor` reports which of those works on this machine.
 
-Preparation overhead budget (default `5s`, not test runtime):
+## First run
+
+From the repository root:
+
+```bash
+skiptrace doctor
+skiptrace record
+skiptrace run
+```
+
+`doctor` prints the platform, whether each watcher works, and which one `auto` will use. It exits 0 when at least one works, and 3 when none does.
+
+`record` runs every command and stores an observation when the watch of that command was complete. Use it the first time, and again after you change the command list.
+
+`run` plans first, then executes only the commands that cannot be skipped. A later `run` with the same tree prints `SKIP` for each command whose recorded inputs still match.
+
+```text
+prepare 40ms / budget 5000ms
+SKIP go/orders (matched)
+PASS go/billing
+FAIL py/api (exit 1)
+```
+
+`record` does not print the prepare line. Each command is `PASS` or `FAIL`, with `recorded` when an observation was stored:
+
+```text
+PASS go/orders recorded
+```
+
+Those lines are the whole report. The test command's own output is kept for the record and is not printed. A failing command shows its exit code on the `FAIL` line.
+
+Exit 0 means every selected command passed or was skipped. Exit 1 means a command failed. Exit 2 means the config or the tests file could not be loaded.
+
+`skiptrace gc` deletes old records from the local store. `skiptrace version` prints the version.
+
+## The two files
+
+Commit both files. skiptrace does not discover tests, and it does not rewrite the command it runs.
+
+`skiptrace.json` at the repository root:
+
+```json
+{
+  "version": 1,
+  "tests": "tests.json",
+  "store": { "path": ".skiptrace/store" },
+  "observer": { "kind": "auto" },
+  "overhead": {
+    "max_prepare": "5s",
+    "max_ratio": 0.10,
+    "on_exceed": "run-all"
+  }
+}
+```
+
+`tests.json`, the path named by `tests`:
+
+```json
+{
+  "commands": [
+    {
+      "name": "go/orders",
+      "argv": ["go", "test", "-count=1", "./orders"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Shown in the output. Also the name `always_run` and `always_skip` match. |
+| `argv` | The program and its arguments. Run directly, with no shell and no extra flags added. |
+| `cwd` | Directory to run in, relative to the repository root. `.` is the root. |
+
+A command that needs a shell is an `sh -c` argv, which is what the Java fixture does: `["sh", "-c", "cd src && javac App.java AppTest.java && java AppTest"]`.
+
+Unknown fields are an error. `lang` is accepted and ignored; it does not change the command.
+
+Config search order, first match wins:
+
+1. `--config PATH`
+2. `SKIPTRACE_CONFIG`
+3. `skiptrace.json`
+4. `.skiptrace.json`
+5. `.skiptrace/config.json`
+
+If more than one of the last three exists, skiptrace stops and asks for `--config`. `--repo PATH` sets the repository root when the current directory is outside it.
+
+`.skiptrace/` is gitignored. Commit the two JSON files, not the store.
+
+## Run less of the suite
+
+A run takes as long as the commands it still has to execute. A command is skipped only when nothing it read has changed, so a command that reads the whole tree reruns on almost any edit. One command for the whole suite reruns all of it. One command per area reruns the area that read the change.
+
+Python, split by directory:
+
+```json
+{
+  "commands": [
+    {
+      "name": "py/core",
+      "argv": ["python3", "-m", "pytest", "-q", "tests/core"],
+      "cwd": "."
+    },
+    {
+      "name": "py/api",
+      "argv": ["python3", "-m", "pytest", "-q", "tests/api"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+A change under `tests/api` or in a module only that command imports reruns `py/api`. `py/core` stays skipped.
+
+The finer split is one command per test file. skiptrace does not expand a glob into commands; write one entry per file.
+
+```json
+{
+  "commands": [
+    {
+      "name": "py/test_orders",
+      "argv": ["python3", "-m", "pytest", "-q", "tests/test_orders.py"],
+      "cwd": "."
+    },
+    {
+      "name": "py/test_billing",
+      "argv": ["python3", "-m", "pytest", "-q", "tests/test_billing.py"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+The same idea for Go is one command per package. Pass `-count=1` so Go's test cache does not hide the file reads skiptrace needs to see.
+
+```json
+{
+  "commands": [
+    {
+      "name": "go/orders",
+      "argv": ["go", "test", "-count=1", "./orders"],
+      "cwd": "."
+    },
+    {
+      "name": "go/billing",
+      "argv": ["go", "test", "-count=1", "./billing"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+`go.mod` and `go.sum` at the repository root are recorded as inputs of every command when those files exist, so a module change reruns the list.
+
+Generated trees are not inputs. The defaults ignore `.git/**` and `.skiptrace/**`, and they do not record `**/target/**`, `**/build/**`, or `**/__pycache__/**`. A command that only opens class files or build output will not notice a source edit. Keep compile and test in the same command when the tests do not open the sources themselves:
+
+```json
+{
+  "commands": [
+    {
+      "name": "java/core",
+      "argv": ["mvn", "-B", "-q", "-pl", "core", "test"],
+      "cwd": "."
+    },
+    {
+      "name": "java/api",
+      "argv": ["mvn", "-B", "-q", "-pl", "api", "test"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+Gradle work done inside a daemon is outside the process skiptrace is watching. Pass `--no-daemon` (or set `org.gradle.daemon=false`) so the build's own process opens the files.
+
+Commands run one at a time, in the order they appear in the tests file.
+
+## Starting points
+
+These are complete files for a repository that already has its toolchain installed. Adjust the paths to match the tree, then `skiptrace record` once.
+
+Go, when the root has `go.mod`. Download modules before the run if the tests should work offline (`go mod download`, `GOPROXY=off`).
+
+```json
+{
+  "version": 1,
+  "tests": "tests.json",
+  "store": { "path": ".skiptrace/store" },
+  "observer": { "kind": "auto" }
+}
+```
+
+```json
+{
+  "commands": [
+    {
+      "name": "go/pkg",
+      "argv": ["go", "test", "-count=1", "./pkg"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+Python with pytest. Point `argv` at the interpreter that has the test dependencies, for example a virtualenv's `python`. Set `PYTHONDONTWRITEBYTECODE=1` in the environment so Python opens the `.py` files instead of cached bytecode.
+
+```json
+{
+  "commands": [
+    {
+      "name": "py/unit",
+      "argv": ["python3", "-m", "pytest", "-q", "tests"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+The checked-in Python fixture uses the standard library runner instead of pytest:
+
+```json
+{
+  "commands": [
+    {
+      "name": "py/unit",
+      "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+Java with Maven, one command per module so a change in `core` does not rerun `api`:
+
+```json
+{
+  "commands": [
+    {
+      "name": "java/core",
+      "argv": ["mvn", "-B", "-q", "-o", "-pl", "core", "test"],
+      "cwd": "."
+    }
+  ]
+}
+```
+
+`-o` is Maven's offline switch. Resolve dependencies once before relying on it. A repository with no Maven build can compile and run in one command, as the Java fixture does.
+
+Any other program works the same way. `argv` is whatever you already use in CI, split into one entry per area you want to skip independently: `npm test`, `cargo test -p orders`, `go test ./pkg/a`.
+
+## Commands to force or drop
+
+`always_run` and `always_skip` are lists of globs matched against the command `name` and its `cwd`. They do not match source paths. `always_run` wins when both match. A skipped command is not executed and is not recorded, so it cannot invent a pass.
+
+```json
+{
+  "version": 1,
+  "tests": "tests.json",
+  "always_run": ["e2e/**", "java/integration"],
+  "always_skip": ["slow/**"]
+}
+```
+
+To ignore a path that should not count as an input, use `ignore`, not `always_skip`. `ignore` keeps the tests running and leaves that path out of the comparison. The default is `[".git/**", ".skiptrace/**"]`.
+
+## Preparation time
+
+Before the first command starts, skiptrace loads config, opens the store, and hashes inputs. That work has its own cap, separate from how long the tests run.
+
+The default cap is 5 seconds. When at least half of the commands have a recorded duration, the cap is the smaller of 5 seconds and 10 percent of those durations. If preparation would exceed the cap, every command runs. The summary line then ends with `(overhead exceeded)`.
+
+Raise the cap for a large repository:
 
 ```json
 "overhead": {
@@ -24,6 +297,72 @@ Preparation overhead budget (default `5s`, not test runtime):
 }
 ```
 
-Override on the CLI: `--overhead-budget 30s`, `--no-overhead-budget`.
+`--overhead-budget 30s` overrides `max_prepare` for one invocation. `--no-overhead-budget` turns the cap off.
 
-See [docs/spec.md](docs/spec.md) for the full v1 specification.
+## When a command still runs
+
+skiptrace skips a command only when a complete observation of an earlier passing run is in the store and every recorded input still has the same contents. Anything else runs:
+
+| What you see | Why |
+|---|---|
+| `PASS` or `FAIL` on a first run | Nothing has been stored for that command yet. |
+| `PASS` after an edit | A recorded input changed, or the command's `argv`, `cwd`, or environment changed. The environment is part of the command identity. GitHub Actions run ids and names that look like secrets are left out; `PATH`, `GOFLAGS`, and similar variables are not. |
+| `PASS` after a failure | A failure in the recent history forces another run. A failing command is not reused as a skip. |
+| `(overhead exceeded)` | Planning ran past the preparation cap, so the whole list runs. |
+| `doctor` exits 3 | Neither `strace` nor the helper can watch files. The commands still run, and nothing is stored, so a later run cannot skip. Install `strace`, or install `skiptrace-observer`. |
+
+`--observer` overrides `observer.kind` in the config. The values are `auto`, `strace`, and `fanotify-helper`.
+
+## CI
+
+Cache `.skiptrace/store` between jobs. The first job on a cold cache runs everything and fills the store. Later jobs skip commands whose inputs match.
+
+`examples/github-actions/skiptrace.yml` builds the binary and runs `record`, then `run`, against the Go fixture. A workflow for your own repository looks like this:
+
+```yaml
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore skiptrace store
+        uses: actions/cache@v4
+        with:
+          path: .skiptrace/store
+          key: skiptrace-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            skiptrace-${{ runner.os }}-
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ]; then
+            skiptrace record --config skiptrace.json
+          else
+            skiptrace run --config skiptrace.json
+          fi
+```
+
+`record` on the default branch runs every command and stores what each one read. `run` on other branches reuses the cached store and executes only the commands that read something new. Install `strace` on the runner image, or install the helper, and confirm with `skiptrace doctor` in an earlier step. If `doctor` exits 3, this job still runs the tests and stores nothing, so the next job cannot skip.
+
+`skiptrace gc` removes records older than `gc.max_age` (720 hours by default) after a command has more stored runs than `gc.keep_per_command` (8 by default). Records are shared across branches of the same repository: a passing observation is reused wherever the inputs still match, including after a branch switch.
+
+## Flags
+
+| Flag | Commands | Meaning |
+|---|---|---|
+| `--config PATH` | `run`, `record`, `doctor`, `gc` | Config file. Skips the search order. |
+| `--repo PATH` | `run`, `record`, `doctor`, `gc` | Repository root. |
+| `--observer NAME` | `run`, `record` | `auto`, `strace`, or `fanotify-helper`. |
+| `--overhead-budget DUR` | `run`, `record` | Overrides `overhead.max_prepare`. Example: `30s`. |
+| `--no-overhead-budget` | `run`, `record` | Disables the preparation cap. |
+| `--format text\|json` | `doctor` | `text` is the default. |
+
+The design notes, including the observer, the record format, and the cases that refuse a skip, are in [docs/spec.md](docs/spec.md). The commands above are the ones the v1 binary implements.
