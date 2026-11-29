@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	Schema        = 1
-	ObserverSem   = 1
-	FlakyWindow   = 20
-	ToolVersion   = "v1.0.0"
+	Schema      = 1
+	ObserverSem = 1
+	FlakyWindow = 20
+	ToolVersion = "v1.0.0"
 )
 
 type KeyMaterial struct {
