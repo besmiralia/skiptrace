@@ -8,9 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -40,105 +37,6 @@ func (s *Strace) Probe(repoRoot string) error {
 		return fmt.Errorf("strace probe failed: %w", err)
 	}
 	return nil
-}
-
-var (
-	reOpenAt  = regexp.MustCompile(`(?i)openat(?:2)?\([^,]+,\s*"([^"]*)"`)
-	reOpen    = regexp.MustCompile(`(?i)open\("([^"]*)"`)
-	reExec    = regexp.MustCompile(`execve\("([^"]*)"`)
-	reChdir   = regexp.MustCompile(`(?i)(?:chdir|fchdir)\((?:"([^"]*)"|(-?\d+))`)
-	reGetdent = regexp.MustCompile(`(?i)getdents`)
-	reIoUring = regexp.MustCompile(`io_uring_setup`)
-)
-
-type straceParser struct {
-	cwd        map[int]string
-	dirFD      map[int]string // fd -> directory path (best-effort)
-	unparsed   int
-	gotFile    bool
-	incomplete []string
-	childCwd   string
-}
-
-func newStraceParser(initialCwd string) *straceParser {
-	return &straceParser{
-		cwd:      map[int]string{0: initialCwd},
-		dirFD:    map[int]string{},
-		childCwd: initialCwd,
-	}
-}
-
-func (p *straceParser) pidFromLine(line string) int {
-	if i := strings.Index(line, "["); i >= 0 {
-		j := strings.Index(line[i+1:], "]")
-		if j > 0 {
-			if pid, err := strconv.Atoi(line[i+1 : i+1+j]); err == nil {
-				return pid
-			}
-		}
-	}
-	return 0
-}
-
-func (p *straceParser) resolve(pid int, path string, dirfd int) string {
-	if path == "" {
-		return ""
-	}
-	if filepath.IsAbs(path) {
-		return filepath.Clean(path)
-	}
-	base := p.cwd[pid]
-	if base == "" {
-		base = p.childCwd
-	}
-	if dirfd != unixATFDCWD && dirfd >= 0 {
-		if d, ok := p.dirFD[dirfd]; ok {
-			base = d
-		}
-	}
-	return filepath.Clean(filepath.Join(base, path))
-}
-
-const unixATFDCWD = -100
-
-func (p *straceParser) handleLine(line string) []model.Event {
-	var ev []model.Event
-	pid := p.pidFromLine(line)
-	if reIoUring.MatchString(line) {
-		p.incomplete = append(p.incomplete, "io_uring")
-	}
-	if m := reChdir.FindStringSubmatch(line); len(m) >= 2 {
-		if m[1] != "" {
-			abs := p.resolve(pid, m[1], unixATFDCWD)
-			p.cwd[pid] = abs
-			if pid == 0 || pid == 1 {
-				p.childCwd = abs
-			}
-		}
-	}
-	if m := reOpenAt.FindStringSubmatch(line); len(m) >= 2 {
-		path := unescapeStrace(m[1])
-		abs := p.resolve(pid, path, unixATFDCWD)
-		if abs != "" {
-			p.gotFile = true
-			ev = append(ev, model.Event{Kind: "open", Path: abs})
-		} else {
-			p.unparsed++
-		}
-	}
-	if m := reOpen.FindStringSubmatch(line); len(m) >= 2 {
-		abs := p.resolve(pid, unescapeStrace(m[1]), unixATFDCWD)
-		if abs != "" {
-			p.gotFile = true
-			ev = append(ev, model.Event{Kind: "open", Path: abs})
-		}
-	}
-	if m := reExec.FindStringSubmatch(line); len(m) >= 2 {
-		abs := filepath.Clean(unescapeStrace(m[1]))
-		p.gotFile = true
-		ev = append(ev, model.Event{Kind: "exec", Path: abs})
-	}
-	return ev
 }
 
 func (s *Strace) Run(ctx context.Context, cmd []string, dir string, env []string, repoRoot string) ([]model.Event, int, []byte, []byte, bool, []string, error) {

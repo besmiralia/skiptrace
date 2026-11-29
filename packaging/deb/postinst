@@ -1,5 +1,5 @@
 #!/bin/sh
 set -e
 if command -v setcap >/dev/null 2>&1; then
-  setcap cap_sys_admin+ep /usr/libexec/skiptrace/skiptrace-observer || true
+  setcap cap_sys_admin+ep /usr/libexec/skiptrace/skiptrace-observer
 fi

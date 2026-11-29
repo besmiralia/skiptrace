@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -13,9 +14,7 @@ import (
 
 // FanotifyHelper wraps cmd/skiptrace-observer when installed with cap_sys_admin+ep.
 type FanotifyHelper struct {
-	path   string
-	cmd    *exec.Cmd
-	stdin  *strings.Builder
+	path string
 }
 
 func NewFanotifyHelper(path string) (*FanotifyHelper, error) {
@@ -31,7 +30,6 @@ func (h *FanotifyHelper) Probe(repoRoot string) error {
 	if _, err := os.Stat(h.path); err != nil {
 		return fmt.Errorf("helper missing: %w", err)
 	}
-	// Run --probe if the helper supports it; otherwise try executing with no args briefly.
 	c := exec.Command(h.path, "--probe", repoRoot)
 	out, err := c.CombinedOutput()
 	if err != nil {
@@ -40,18 +38,19 @@ func (h *FanotifyHelper) Probe(repoRoot string) error {
 	return nil
 }
 
+const stEventPrefix = "STEVENT "
+
 func (h *FanotifyHelper) Run(ctx context.Context, cmd []string, dir string, env []string, repoRoot string) ([]model.Event, int, []byte, []byte, bool, []string, error) {
-	// Delegate to embedded helper protocol client when helper is running.
-	// v1: if helper cannot start, mark incomplete (fail closed).
 	helper := exec.CommandContext(ctx, h.path, "--run", "--repo", repoRoot)
 	helper.Dir = dir
 	helper.Env = env
 	args := strings.Join(cmd, "\x00")
 	helper.Stdin = strings.NewReader(args + "\n")
 
-	var outBuf, errBuf strings.Builder
-	helper.Stdout = &outBuf
-	helper.Stderr = &errBuf
+	var childStdout bytes.Buffer
+	var helperStderr bytes.Buffer
+	helper.Stdout = &childStdout
+	helper.Stderr = &helperStderr
 
 	if err := helper.Start(); err != nil {
 		return nil, 1, nil, nil, false, []string{"helper_start"}, err
@@ -66,57 +65,55 @@ func (h *FanotifyHelper) Run(ctx context.Context, cmd []string, dir string, env 
 		}
 	}
 
-	events, complete, incomplete := parseHelperEvents(outBuf.String(), repoRoot)
-	if !complete {
-		return events, exitCode, []byte(errBuf.String()), []byte(errBuf.String()), false, incomplete, nil
-	}
-	stdout := []byte(errBuf.String()) // command output forwarded on stderr in helper protocol v1 stub
-	return events, exitCode, stdout, []byte(errBuf.String()), complete, incomplete, nil
+	childErr, events, complete, incomplete := parseHelperProtocol(helperStderr.Bytes(), repoRoot)
+	return events, exitCode, childStdout.Bytes(), childErr, complete, incomplete, nil
 }
 
-func parseHelperEvents(out, repoRoot string) ([]model.Event, bool, []string) {
-	var events []model.Event
-	complete := true
-	var incomplete []string
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+func parseHelperProtocol(stderr []byte, repoRoot string) (childStderr []byte, events []model.Event, complete bool, incomplete []string) {
+	complete = true
+	var child bytes.Buffer
+	for _, line := range strings.Split(string(stderr), "\n") {
+		if strings.HasPrefix(line, stEventPrefix) {
+			payload := strings.TrimPrefix(line, stEventPrefix)
+			if strings.HasPrefix(payload, "incomplete ") {
+				complete = false
+				incomplete = append(incomplete, strings.TrimPrefix(payload, "incomplete "))
+				continue
+			}
+			if strings.HasPrefix(payload, "open ") {
+				p := strings.TrimPrefix(payload, "open ")
+				if !filepath.IsAbs(p) {
+					p = filepath.Join(repoRoot, p)
+				}
+				events = append(events, model.Event{Kind: "open", Path: filepath.Clean(p)})
+				continue
+			}
+			if strings.HasPrefix(payload, "dir ") {
+				p := strings.TrimPrefix(payload, "dir ")
+				if !filepath.IsAbs(p) {
+					p = filepath.Join(repoRoot, p)
+				}
+				events = append(events, model.Event{Kind: "dir", Path: filepath.Clean(p)})
+				continue
+			}
+			complete = false
+			incomplete = append(incomplete, "unknown_stevent")
 			continue
 		}
-		if strings.HasPrefix(line, "incomplete ") {
-			complete = false
-			incomplete = append(incomplete, strings.TrimPrefix(line, "incomplete "))
-		}
-		if strings.HasPrefix(line, "overflow") {
-			complete = false
-			incomplete = append(incomplete, "overflow")
-		}
-		if strings.HasPrefix(line, "open ") {
-			p := strings.TrimPrefix(line, "open ")
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(repoRoot, p)
-			}
-			events = append(events, model.Event{Kind: "open", Path: p})
-		}
-		if strings.HasPrefix(line, "dir ") {
-			p := strings.TrimPrefix(line, "dir ")
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(repoRoot, p)
-			}
-			events = append(events, model.Event{Kind: "dir", Path: p})
+		if line != "" {
+			child.WriteString(line)
+			child.WriteByte('\n')
 		}
 	}
-	return events, complete, incomplete
-}
-
-func (h *FanotifyHelper) Close() error {
-	if h.cmd != nil && h.cmd.Process != nil {
-		_ = h.cmd.Process.Kill()
+	if len(events) == 0 && complete {
+		complete = false
+		incomplete = append(incomplete, "no_events")
 	}
-	return nil
+	return child.Bytes(), events, complete, incomplete
 }
 
-// Build tag integration tests in fanotify_linux_test.go
+func (h *FanotifyHelper) Close() error { return nil }
+
 func FanotifyIntegrationEnabled() bool {
 	path := "/usr/libexec/skiptrace/skiptrace-observer"
 	if p := os.Getenv("SKIPTRACE_OBSERVER"); p != "" {

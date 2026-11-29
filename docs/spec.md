@@ -733,6 +733,8 @@ See Q24.
 
 ## 4. CLI interface and commands
 
+**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). skiptrace does **not** inject `-count=1` into configured argv. Config is JSON (`skiptrace.json` plus explicit tests file) only.
+
 ### 4.1 Global flags
 
 | Flag | Default | Meaning |
@@ -744,7 +746,7 @@ See Q24.
 | `--store-import PATH` | none, repeatable | Extra read-only local stores to merge in, such as a restored CI cache. |
 | `--readonly` | false | Never write records. |
 | `--store-strict` | false | A store write error exits with code 4. |
-| `--observer NAME` | `auto` | `auto`, `fanotify-helper`, `fanotify-user`, `strace`, `preload`, `none`. |
+| `--observer NAME` | `auto` | **v1 implemented:** `auto`, `fanotify-helper`, `strace` only (`fanotify-user`, `preload`, and `LD_PRELOAD` are not v1). |
 | `--require-observer` | false | Exit 3 if no observer works. |
 | `--format FMT` | `text` | `text` or `json` on stdout. |
 | `--report PATH` | none | Also write the JSON report to a file. |

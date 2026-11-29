@@ -16,4 +16,4 @@ Artifactory/release pipeline; this spec does not embed signing keys.
 %{_bindir}/skiptrace
 
 %post
-setcap cap_sys_admin+ep %{_libexecdir}/skiptrace/skiptrace-observer || :
+setcap cap_sys_admin+ep %{_libexecdir}/skiptrace/skiptrace-observer

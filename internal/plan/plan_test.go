@@ -1,3 +1,5 @@
+//go:build skiptrace_fake
+
 package plan_test
 
 import (

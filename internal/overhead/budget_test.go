@@ -1,3 +1,5 @@
+//go:build skiptrace_fake
+
 package overhead_test
 
 import (
@@ -9,8 +11,35 @@ import (
 
 	"github.com/besmiralia/skiptrace/internal/config"
 	"github.com/besmiralia/skiptrace/internal/engine"
+	"github.com/besmiralia/skiptrace/internal/envkey"
+	"github.com/besmiralia/skiptrace/internal/model"
 	"github.com/besmiralia/skiptrace/internal/overhead"
+	"github.com/besmiralia/skiptrace/internal/record"
+	"github.com/besmiralia/skiptrace/internal/store"
 )
+
+func writePassRecord(t *testing.T, dir, cfgPath string) {
+	t.Helper()
+	cfg, _ := config.Load(cfgPath)
+	st, err := store.OpenLocal(config.ResolveStorePath(cfg, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := st.HMACKey()
+	cmd := model.Command{Name: "c1", Argv: []string{"true"}, Cwd: "."}
+	b := record.NewBuilder(dir, cfg)
+	b.Observer = "strace"
+	f := filepath.Join(dir, "input.txt")
+	b.AddEvents(model.Event{Kind: "open", Path: f})
+	rec, err := b.Build(cmd, envkey.BuildEnvMap(key, &cfg.Env), 0, time.Millisecond, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Observer.Complete = true
+	if err := st.WriteRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestOverheadBudgetForcesRunAll(t *testing.T) {
 	dir := t.TempDir()
@@ -21,19 +50,15 @@ func TestOverheadBudgetForcesRunAll(t *testing.T) {
   "tests": "tests.json",
   "store": { "path": ".skiptrace/store" },
   "overhead": { "max_prepare": "1ns", "max_ratio": 0.10, "on_exceed": "run-all" },
-  "observer": { "kind": "fake" }
+  "observer": { "kind": "auto" }
 }`), 0644)
-	input := filepath.Join(dir, "input.txt")
-	_ = os.WriteFile(input, []byte("x"), 0644)
-	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":"."}]}`), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "input.txt"), []byte("x"), 0644)
+	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["true"],"cwd":"."}]}`), 0644)
+	writePassRecord(t, dir, cfgPath)
 
 	ctx := context.Background()
-	_, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "record"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	res, err := engine.Run(ctx, engine.Options{
-		ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "run",
+		ConfigPath: cfgPath, RepoRoot: dir, Mode: "run",
 		PrepareSleep: 2 * time.Millisecond,
 	})
 	if err != nil {
@@ -42,9 +67,6 @@ func TestOverheadBudgetForcesRunAll(t *testing.T) {
 	for _, it := range res.Items {
 		if it.Skipped {
 			t.Fatalf("expected run-all on budget exceed, got skip for %s", it.Name)
-		}
-		if it.Reason != "overhead_budget" && !res.OverheadExceeded {
-			t.Fatalf("expected overhead_budget reason, got %q", it.Reason)
 		}
 	}
 	if !res.OverheadExceeded {
@@ -61,21 +83,18 @@ func TestRaisedBudgetAllowsSkip(t *testing.T) {
   "tests": "tests.json",
   "store": { "path": ".skiptrace/store" },
   "overhead": { "max_prepare": "1h", "max_ratio": 100 },
-  "observer": { "kind": "fake" }
+  "observer": { "kind": "auto" }
 }`), 0644)
 	_ = os.WriteFile(filepath.Join(dir, "input.txt"), []byte("x"), 0644)
-	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":"."}]}`), 0644)
+	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["true"],"cwd":"."}]}`), 0644)
+	writePassRecord(t, dir, cfgPath)
 	ctx := context.Background()
-	_, _ = engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "record"})
-	res, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "run"})
+	res, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Mode: "run"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Items) != 1 {
-		t.Fatalf("expected 1 item, got %d", len(res.Items))
-	}
-	if !res.Items[0].Skipped {
-		t.Fatalf("expected skip with raised budget, got run reason=%q overhead=%v", res.Items[0].Reason, res.OverheadExceeded)
+	if len(res.Items) != 1 || !res.Items[0].Skipped {
+		t.Fatalf("expected skip, got %+v", res.Items)
 	}
 }
 

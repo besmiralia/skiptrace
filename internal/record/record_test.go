@@ -35,7 +35,7 @@ func TestAncestorDirectoryNewFileInvalidates(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "conftest.py"), []byte("#"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	m, err := record.FirstMismatch(dir, rec.Inputs)
+	m, err := record.FirstMismatch(dir, cfg, rec.Inputs)
 	if err != nil {
 		t.Fatal(err)
 	}

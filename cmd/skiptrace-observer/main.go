@@ -35,6 +35,8 @@ func main() {
 	os.Exit(runFanotifyLoop())
 }
 
+func stEvent(payload string) string { return "STEVENT " + payload }
+
 func auditLog(msg string) {
 	log.Printf("skiptrace-observer: %s", msg)
 	if w, err := syslog.New(syslog.LOG_AUTHPRIV|syslog.LOG_NOTICE, "skiptrace-observer"); err == nil {
@@ -43,8 +45,10 @@ func auditLog(msg string) {
 }
 
 func probe(repo string) error {
-	_, err := filepath.Abs(repo)
-	return err
+	if _, err := filepath.Abs(repo); err != nil {
+		return err
+	}
+	return probeFanotify(repo)
 }
 
 // runSubcommand: simplified v1 runner that execs the child and emits open events
@@ -61,9 +65,15 @@ func runSubcommand() {
 		os.Exit(2)
 	}
 	auditLog("start uid=" + fmt.Sprint(os.Getuid()))
-	events, exitCode := observeAndRun(parts, repo)
-	for _, e := range events {
-		fmt.Println(e)
+	childOut, childErr, eventLines, exitCode := observeAndRun(parts, repo)
+	if len(childOut) > 0 {
+		_, _ = os.Stdout.Write(childOut)
+	}
+	if len(childErr) > 0 {
+		_, _ = os.Stderr.Write(childErr)
+	}
+	for _, e := range eventLines {
+		fmt.Fprintln(os.Stderr, e)
 	}
 	auditLog("stop")
 	os.Exit(exitCode)
@@ -87,8 +97,7 @@ func runFanotifyLoop() int {
 	return 0
 }
 
-func observeAndRun(argv []string, repo string) ([]string, int) {
-	// Implemented in main_linux.go when fanotify is available.
+func observeAndRun(argv []string, repo string) (childStdout, childStderr []byte, eventLines []string, exitCode int) {
 	return observeAndRunPlatform(argv, repo)
 }
 

@@ -136,12 +136,14 @@ func (s *Local) List(key string) ([]*model.Record, error) {
 		return nil, err
 	}
 	var recs []*model.Record
+	corrupt := 0
 	for _, e := range ents {
 		if !strings.HasSuffix(e.Name(), ".json.gz") {
 			continue
 		}
 		r, err := s.readFile(filepath.Join(dir, e.Name()))
 		if err != nil {
+			corrupt++
 			continue
 		}
 		recs = append(recs, r)
@@ -149,6 +151,9 @@ func (s *Local) List(key string) ([]*model.Record, error) {
 	sort.Slice(recs, func(i, j int) bool {
 		return recs[i].CreatedAt.After(recs[j].CreatedAt)
 	})
+	if corrupt > 0 {
+		return recs, ErrCorruptRecords{Count: corrupt}
+	}
 	return recs, nil
 }
 

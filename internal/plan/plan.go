@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"runtime"
 
 	"github.com/besmiralia/skiptrace/internal/config"
@@ -53,6 +54,11 @@ func Plan(cmd model.Command, st *store.Local, repoRoot string, hmacKey []byte, c
 
 	recs, err := st.List(key)
 	if err != nil {
+		var corrupt store.ErrCorruptRecords
+		if errors.As(err, &corrupt) {
+			item.Reason = "store_corrupt"
+			return item, nil
+		}
 		return nil, err
 	}
 	window := cfg.Flaky.Window
@@ -74,7 +80,7 @@ func Plan(cmd model.Command, st *store.Local, repoRoot string, hmacKey []byte, c
 		if !toolchainMatches(r, toolchainFP) {
 			continue
 		}
-		m, err := record.FirstMismatch(repoRoot, r.Inputs)
+		m, err := record.FirstMismatch(repoRoot, cfg, r.Inputs)
 		if err != nil {
 			item.Reason = "inputs_error"
 			return item, err

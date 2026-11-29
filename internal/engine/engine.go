@@ -169,8 +169,9 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		return nil, err
 	}
 	observerReady := candidate.Probe(repoRoot) == nil
-	if opts.Mode == "run" && needRun && !observerReady {
+	if opts.Mode == "run" && !observerReady {
 		revokeSkips(plans, "observer_incomplete")
+		needRun = true
 	}
 
 	var obs observe.Observer
@@ -219,6 +220,13 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 			continue
 		}
 		if obs == nil {
+			cr.Passed = false
+			cr.ExitCode = 1
+			if cr.Reason == "" {
+				cr.Reason = "observer_unavailable"
+			}
+			allOK = false
+			rr.Items = append(rr.Items, cr)
 			continue
 		}
 

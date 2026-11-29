@@ -226,9 +226,22 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 	return rec, nil
 }
 
-func FirstMismatch(repoRoot string, recorded []model.Input) (*model.Mismatch, error) {
+func FirstMismatch(repoRoot string, cfg *config.Config, recorded []model.Input) (*model.Mismatch, error) {
+	ignore := func(abs string) bool {
+		rel, err := filepath.Rel(repoRoot, abs)
+		if err != nil {
+			return false
+		}
+		rel = filepath.ToSlash(rel)
+		for _, g := range cfg.Ignore {
+			if config.MatchGlob(g, rel) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, in := range recorded {
-		cur, err := currentValue(repoRoot, in)
+		cur, err := currentValue(repoRoot, in, ignore)
 		if err != nil {
 			return &model.Mismatch{Kind: in.Kind, Path: in.Path, Recorded: in.Value, Current: fmt.Sprintf("error: %v", err)}, nil
 		}
@@ -239,7 +252,7 @@ func FirstMismatch(repoRoot string, recorded []model.Input) (*model.Mismatch, er
 	return nil, nil
 }
 
-func currentValue(repoRoot string, in model.Input) (string, error) {
+func currentValue(repoRoot string, in model.Input, ignore func(abs string) bool) (string, error) {
 	switch in.Kind {
 	case "fingerprint", "symlinks":
 		return in.Value, nil // compared externally for toolchain fp
@@ -262,7 +275,9 @@ func currentValue(repoRoot string, in model.Input) (string, error) {
 			v, _, err := hash.FileContent(abs)
 			return v, err
 		case "dir":
-			return hash.DirListing(abs, nil)
+			return hash.DirListing(abs, func(rel string) bool {
+				return ignore(filepath.Join(repoRoot, rel))
+			})
 		}
 	}
 	return in.Value, nil

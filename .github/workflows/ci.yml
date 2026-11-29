@@ -9,14 +9,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
       - name: install strace
         run: sudo apt-get update && sudo apt-get install -y strace
       - name: go test
-        run: go test ./... -count=1
+        run: go test -tags skiptrace_fake ./... -v -count=1
       - name: build binaries
         run: |
           go build -o skiptrace ./cmd/skiptrace

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/besmiralia/skiptrace/internal/engine"
@@ -42,6 +43,9 @@ func copyDir(src, dst string) error {
 			return err
 		}
 		rel, _ := filepath.Rel(src, path)
+		if strings.Contains(rel, ".skiptrace") {
+			return nil
+		}
 		out := filepath.Join(dst, rel)
 		if err := os.MkdirAll(filepath.Dir(out), 0755); err != nil {
 			return err
@@ -68,11 +72,16 @@ func TestStraceRecordThenSkip(t *testing.T) {
 			root := copyFixture(t, lang)
 			cfg := filepath.Join(root, "skiptrace.json")
 			ctx := context.Background()
-			_, err := engine.Run(ctx, engine.Options{
+			rec, err := engine.Run(ctx, engine.Options{
 				ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record",
 			})
 			if err != nil {
 				t.Fatalf("record: %v", err)
+			}
+			for _, it := range rec.Items {
+				if !it.Recorded {
+					t.Fatalf("record not stored for %s", it.Name)
+				}
 			}
 			res, err := engine.Run(ctx, engine.Options{
 				ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "run",
@@ -89,29 +98,55 @@ func TestStraceRecordThenSkip(t *testing.T) {
 	}
 }
 
-func TestStraceInputChangeNoSkip(t *testing.T) {
+func testInputChange(t *testing.T, lang, relFile string, mutate func(path string) error) {
+	t.Helper()
 	requireStrace(t)
-	root := copyFixture(t, "go")
+	root := copyFixture(t, lang)
 	cfg := filepath.Join(root, "skiptrace.json")
 	ctx := context.Background()
-	_, _ = engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record"})
-	p := filepath.Join(root, "pkg", "a.go")
-	b, _ := os.ReadFile(p)
-	_ = os.WriteFile(p, append(b, '\n'), 0644)
+	_, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mutate(filepath.Join(root, relFile)); err != nil {
+		t.Fatal(err)
+	}
 	res, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "run"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, it := range res.Items {
 		if it.Skipped {
-			t.Fatal("must not skip after source change")
+			t.Fatalf("%s: must not skip after input change", it.Name)
 		}
 	}
 }
 
-func TestStraceAncestorNewFileNoSkip(t *testing.T) {
+func TestStraceInputChangeNoSkip_Go(t *testing.T) {
+	testInputChange(t, "go", "pkg/a.go", func(p string) error {
+		b, _ := os.ReadFile(p)
+		return os.WriteFile(p, append(b, '\n'), 0644)
+	})
+}
+
+func TestStraceInputChangeNoSkip_Python(t *testing.T) {
+	testInputChange(t, "python", "app.py", func(p string) error {
+		b, _ := os.ReadFile(p)
+		return os.WriteFile(p, append(b, '\n'), 0644)
+	})
+}
+
+func TestStraceInputChangeNoSkip_Java(t *testing.T) {
+	testInputChange(t, "java", "src/App.java", func(p string) error {
+		b, _ := os.ReadFile(p)
+		return os.WriteFile(p, append(b, '\n'), 0644)
+	})
+}
+
+func testAncestorNewFile(t *testing.T, lang string) {
+	t.Helper()
 	requireStrace(t)
-	root := copyFixture(t, "go")
+	root := copyFixture(t, lang)
 	cfg := filepath.Join(root, "skiptrace.json")
 	ctx := context.Background()
 	_, _ = engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record"})
@@ -127,33 +162,46 @@ func TestStraceAncestorNewFileNoSkip(t *testing.T) {
 	}
 }
 
-func TestIncompleteNeverSkipsOrStores(t *testing.T) {
+func TestStraceAncestorNewFileNoSkip_Go(t *testing.T)    { testAncestorNewFile(t, "go") }
+func TestStraceAncestorNewFileNoSkip_Python(t *testing.T) { testAncestorNewFile(t, "python") }
+func TestStraceAncestorNewFileNoSkip_Java(t *testing.T)   { testAncestorNewFile(t, "java") }
+
+func TestIncompleteObserverAfterRecordNoSkipNoStore(t *testing.T) {
+	requireStrace(t)
 	root := copyFixture(t, "go")
 	cfg := filepath.Join(root, "skiptrace.json")
 	ctx := context.Background()
-	res, err := engine.Run(ctx, engine.Options{
+	rec, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range rec.Items {
+		if !it.Recorded {
+			t.Fatal("need complete strace record first")
+		}
+	}
+	run, err := engine.Run(ctx, engine.Options{
 		ConfigPath: cfg, RepoRoot: root, Observer: "fanotify-helper", Mode: "run",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, it := range res.Items {
+	for _, it := range run.Items {
 		if it.Skipped {
-			t.Fatal("without a complete record, incomplete helper must not skip")
+			t.Fatal("incomplete observer must not skip when run would observe")
 		}
 	}
-	rec, err := engine.Run(ctx, engine.Options{
+	incompRec, err := engine.Run(ctx, engine.Options{
 		ConfigPath: cfg, RepoRoot: root, Observer: "fanotify-helper", Mode: "record",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, it := range rec.Items {
+	for _, it := range incompRec.Items {
 		if it.Recorded {
 			t.Fatal("incomplete observation must not store record")
 		}
 	}
-	_ = res
 }
 
 func TestBuiltCLI(t *testing.T) {

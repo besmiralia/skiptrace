@@ -4,41 +4,53 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
-func observeAndRunPlatform(argv []string, repo string) ([]string, int) {
+func observeAndRunPlatform(argv []string, repo string) (childStdout, childStderr []byte, eventLines []string, exitCode int) {
 	if len(argv) == 0 {
-		return nil, 2
+		return nil, nil, nil, 2
 	}
 	if os.Getenv("SKIPTRACE_OBSERVER_FORCE_INCOMPLETE") == "1" {
-		return emitIncompleteRun(argv)
+		out, errb, lines, code := emitIncompleteRun(argv)
+		return out, errb, lines, code
 	}
 
 	fr := linuxFanotifyObserve(argv, repo)
 	var lines []string
 	if !fr.Complete {
-		lines = append(lines, "incomplete "+fr.Reason)
+		lines = append(lines, stEvent("incomplete "+fr.Reason))
 	}
+	absRepo, _ := filepath.Abs(repo)
 	for _, e := range fr.Events {
+		p := e.Path
+		if rel, err := filepath.Rel(absRepo, p); err == nil && rel != "" && rel != "." {
+			p = rel
+		}
 		if e.Dir {
-			lines = append(lines, "dir "+e.Path)
+			lines = append(lines, stEvent("dir "+p))
 		} else {
-			lines = append(lines, "open "+e.Path)
+			lines = append(lines, stEvent("open "+p))
 		}
 	}
-	return lines, fr.ExitCode
+	return fr.ChildStdout, fr.ChildStderr, lines, fr.ExitCode
 }
 
-func emitIncompleteRun(argv []string) ([]string, int) {
+func emitIncompleteRun(argv []string) (stdout, stderr []byte, events []string, code int) {
+	stdoutR, stdoutW, _ := os.Pipe()
+	stderrR, stderrW, _ := os.Pipe()
 	c := exec.Command(argv[0], argv[1:]...)
-	c.Stdout = os.Stdout
-	c.Stderr = os.Stderr
+	c.Stdout = stdoutW
+	c.Stderr = stderrW
 	err := c.Run()
-	code := 0
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	out, _ := io.ReadAll(stdoutR)
+	errb, _ := io.ReadAll(stderrR)
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			code = ee.ExitCode()
@@ -46,7 +58,7 @@ func emitIncompleteRun(argv []string) ([]string, int) {
 			code = 1
 		}
 	}
-	return []string{"incomplete forced"}, code
+	return out, errb, []string{stEvent("incomplete forced")}, code
 }
 
 func fanotifyRun(argv []string, repo string) ([]string, int, bool) {

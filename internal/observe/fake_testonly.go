@@ -1,22 +1,21 @@
+//go:build skiptrace_fake
+
 package observe
 
 import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/besmiralia/skiptrace/internal/model"
 )
 
-// FakeObserver records file reads by wrapping common test commands with a shell
-// that echoes reads — used when kernel observers are unavailable. For unit tests,
-// inject events directly via FakeObserver.SetScript.
+// FakeObserver is available only when built with -tags skiptrace_fake (unit tests).
 type FakeObserver struct {
 	mu     sync.Mutex
-	script map[string][]model.Event // keyed by argv join
+	script map[string][]model.Event
 }
 
 func NewFake() *FakeObserver {
@@ -42,17 +41,6 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 	var events []model.Event
 	if ok {
 		events = append(events, script...)
-	} else {
-		// Test-only fake: treat existing argv path arguments as opens (not from config).
-		for _, a := range cmd {
-			p := a
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(dir, p)
-			}
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				events = append(events, model.Event{Kind: "open", Path: filepath.Clean(p)})
-			}
-		}
 	}
 
 	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
@@ -72,8 +60,12 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 			exitCode = 1
 		}
 	}
-	complete := true
+	complete := len(events) > 0
 	var inc []string
+	if !complete {
+		complete = false
+		inc = []string{"fake_no_script"}
+	}
 	if os.Getenv("SKIPTRACE_FAKE_INCOMPLETE") == "1" {
 		complete = false
 		inc = []string{"fake_incomplete"}
@@ -82,14 +74,3 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 }
 
 func (f *FakeObserver) Close() error { return nil }
-
-// WalkRepoOpen simulates observing a file read (for harness tests).
-func WalkRepoOpen(repoRoot, rel string) model.Event {
-	abs := filepath.Join(repoRoot, rel)
-	return model.Event{Kind: "open", Path: abs}
-}
-
-func FileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
