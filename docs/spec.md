@@ -18,6 +18,12 @@ Besmir decided these. The spec treats them as fixed.
 | L5 | Repository: `github.com/besmiralia/skiptrace` (private). This spec does not create it. |
 | L6 | Enterprise: least privilege, signed binaries, Artifactory. |
 | L7 | v1 scope: core engine, CLI, and working CI examples for Go, Python, and Java, with fixture projects for each language and an air-gap-friendly GitHub Actions workflow. |
+| R1 | Overhead budget (section 1.5). Preparation must not cost more than the tests it might skip. If it would, skiptrace stops planning and runs every command. |
+| R2 | Branch switching (section 3.15). Records are not partitioned by branch. One local store is shared across branches and worktrees of the same repository. GC keeps distinct input sets so switching back still hits. |
+| R3 | Adoption (section 5.2). `skiptrace run` works with no config file and does not edit application or test source. The only committed file, if any, is `skiptrace.json`. |
+| R4 | Repo config (section 4.5). `skiptrace.json` at the repository root, JSON only in v1. `always_run` and `always_skip` are glob lists. |
+
+R1 to R4 are the recommended v1 designs for the four questions raised on 2026-11-28. They are written into the spec as v1 behavior. Q23 to Q26 repeat them as open questions with these defaults.
 
 ## Contents
 
@@ -31,6 +37,8 @@ Besmir decided these. The spec treats them as fixed.
 8. Testing strategy for the tool
 9. Repository name and project structure
 10. Open questions
+
+Sections 1.5, 3.15, 4.5.1, and 5.2 cover the overhead budget, branch switching, `always_run` / `always_skip`, and adoption.
 
 Appendix A gives the v1 implementation order. Appendix B lists sources. Appendix C lists facts this spec did not verify and the assumptions it makes.
 
@@ -87,7 +95,7 @@ The command-list format is skiptrace's own.
 | Component | Package | Role |
 |---|---|---|
 | CLI | `internal/cli` | Parses flags, loads config, calls the engine, sets the exit code. |
-| Config | `internal/config` | Loads `.skiptrace/config.json`, validates it, computes the config digest. |
+| Config | `internal/config` | Loads the config (section 4.5), validates it, computes the config digest. |
 | Planner | `internal/plan` | For each command, finds a matching passing record or decides to run. Produces a plan with one reason per command. |
 | Runner | `internal/runner` | Starts commands under an observer, in a new process group, with skiptrace as child subreaper. Kills leftover processes. Captures exit status, duration, and logs. |
 | Observer | `internal/observe/...` | Backends that emit `Event` values: `fanotify`, `strace`, `preload`. |
@@ -100,13 +108,16 @@ The command-list format is skiptrace's own.
 
 ### 1.3 Lifecycle of one `skiptrace run`
 
-1. Load config. Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds `.skiptrace/`.
-2. Select the observer: the `--observer` flag, else config, else `auto` (section 2.6).
-3. Open the store. Merge any `--store-import` directories.
-4. Plan. For each command, compute the command key (section 3.3) and look up candidate records. Evaluate each candidate's inputs against the current tree. Mark the command `skip` or `run` with a reason.
-5. Run every `run` command under the observer, within the `--jobs` limit. The unprivileged fanotify mode forces `--jobs 1` (section 2.3.5).
-6. For each finished command, build a record. Write it only if the observation is complete and the store is writable.
-7. Write the report (text, JSON, or JUnit). Exit with the code from section 4.4.
+1. Load config (section 4.5). Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds `skiptrace.json` or `.skiptrace/`.
+2. Start the overhead clock (section 1.5). Do not probe the observer yet.
+3. Open the store (section 3.15). Merge any `--store-import` directories.
+4. Resolve the command list. If config `commands` is empty or there is no config, expand in memory for the languages present (section 5.2). Do not write a config file.
+5. Apply `always_run` and `always_skip` (section 4.5.1).
+6. Plan, under the budget. For each command that might still skip, compute the command key (section 3.3) and look up candidate records. Evaluate each candidate's inputs against the current tree, rehashing only paths whose stat-cache entry is stale or that `git` reports as changed since the last plan snapshot (section 3.15.2). Mark the command `skip` or `run` with a reason. Stop hashing a command's remaining inputs once it is `run`.
+7. If the budget is exceeded, every remaining command runs, and commands already marked `skip` run too (reason `overhead_budget`). A budget miss never produces a skip.
+8. If at least one command must run, select the observer: the `--observer` flag, else config, else `auto` (section 2.6). Then run every `run` command under it, within the `--jobs` limit. The unprivileged fanotify mode forces `--jobs 1` (section 2.3.5).
+9. For each finished command, build a record. Write it only if the observation is complete and the store is writable. `always_skip` commands write no record.
+10. Write the report (text, JSON, or JUnit), including prepare time, budget, and saved time. Exit with the code from section 4.4.
 
 ### 1.4 Non-goals for v1
 
@@ -114,6 +125,40 @@ The command-list format is skiptrace's own.
 - Entity-level dependencies. Section 6.4 specifies them as later work.
 - macOS and Windows.
 - Remote execution, sharding across machines, or a server process.
+
+### 1.5 Overhead budget
+
+The guarantee is fail-open. skiptrace cannot prove in advance that planning is cheaper than the tests, because a tree of many large files can cost more to hash than a suite of tiny tests. So it measures preparation, compares it with a budget taken from the tests themselves, and if preparation would exceed the budget it abandons skipping and runs every command. A slow planner then costs at most the budget, and the tests still run.
+
+Preparation is everything before the first test command starts, plus any planning that continues after that: config load, command expansion (`go list`, `pytest --collect-only`, Maven or Gradle project parse), store open and record listing, input hashing, and the observer probe. It does not include the tests.
+
+```
+T_full = sum of the newest passing record's duration_ms
+         for every selected command that is not always_skip.
+         Commands with no duration are unknown.
+if known_durations >= ceil(0.5 * number of those commands):
+    budget = min(overhead.max_prepare, overhead.max_ratio * T_full)
+else:
+    budget = overhead.max_prepare
+```
+
+Defaults: `overhead.max_prepare` is `"5s"`. `overhead.max_ratio` is `0.10`. `overhead.on_exceed` is `"run-all"`.
+
+Rules:
+
+- The clock starts at process start. skiptrace checks it after config load, after expansion, after each command is planned, and before starting the observer.
+- On exceed, every selected command that is not `always_skip` gets decision `run` and reason `overhead_budget`. Skips already planned are revoked. Commands that run under a complete observation may still be recorded, so the next run has durations and a real `T_full`.
+- `--mode all` and `--mode verify` always run the tests. They still report prepare time.
+- `--overhead-budget DUR` overrides `max_prepare`. `--no-overhead-budget` turns the cap off. The default stays on.
+- Expansion is cached in the local cache directory. The cache key is the content hash of the files expansion reads: module and build files from section 6, plus the test-file list (`git ls-files` of `*_test.go`, `test_*.py`, `*_test.py`, and `src/test/**` when `git` works, otherwise a walk that skips `ignore` and `outputs`). A hit is used only if that list is unchanged. A miss or any doubt re-expands. Expansion time counts toward the budget.
+- Hashing uses the stat cache (section 3.2) and, when `git` works, the plan snapshot (section 3.15.2). Unchanged paths are not rehashed.
+- The observer is not started unless a command must run. A run that skips everything does not start fanotify, strace, or the helper, and does not pay their setup cost.
+- The JSON report adds `prepare_ms`, `budget_ms`, and `overhead_exceeded`, and keeps `saved_ms`. The text summary adds a line such as `prepare 0.4s / budget 5.0s`.
+- The budget does not cap observer overhead while tests run. That remains the section 8.6 target (fanotify-helper at most 10 percent of test wall time). v1 does not abort a command to save observer time. Stopping the observer mid-command would make the record incomplete, and the command would run next time anyway.
+
+`max_prepare` is the hard cap for a cold or unknown suite, so hashing a large tree cannot run for minutes before tiny tests would have finished.
+
+See Q23.
 
 ---
 
@@ -396,7 +441,7 @@ type KeyMaterial struct {
 
 `CommandKey = sha256(canonical JSON of KeyMaterial)`. Canonical JSON: `encoding/json` with map keys sorted (the default for maps), `SetEscapeHTML(false)`, no trailing newline.
 
-The key does not include the commit SHA, branch, or time. A record matches on any branch that has the same input values.
+The key does not include the commit SHA, branch, or time. A record matches on any branch that has the same input values. Section 3.15 is how that works when the developer switches branches.
 
 ### 3.4 Path normalization and zones
 
@@ -526,7 +571,15 @@ skiptrace stores only complete records with status `pass` or `fail`. It does not
 
 ### 3.8 Store layout
 
-Local store root: `.skiptrace/store` in the repository (add `.skiptrace/store/`, `.skiptrace/cache/`, and `.skiptrace/logs/` to `.gitignore`), or `SKIPTRACE_STORE`, or `--store`.
+Local store root, first match:
+
+1. `--store`
+2. `SKIPTRACE_STORE`
+3. config `store.url` when it is set
+4. `.skiptrace/store` if that directory already exists (in-tree, current behavior)
+5. otherwise the shared per-repository directory outside the worktree (section 3.15.1)
+
+CI examples keep using `.skiptrace/store` in the workspace so `actions/cache` has a stable path. Developers do not need a `.gitignore` entry unless they create `.skiptrace/` in the worktree. If they do, add `.skiptrace/store/`, `.skiptrace/cache/`, and `.skiptrace/logs/` to `.gitignore`. Never commit the store. A committed store would change on every branch and could make another branch's records disappear from the worktree.
 
 ```
 <store>/
@@ -567,7 +620,8 @@ Decision L4 allows JSON or SQLite. Recommendation: the JSON-file layout above fo
 
 ```
 plan(cmd):
-  if cmd.always_run or cmd.observer == "none":  return RUN("always_run")
+  if alwaysSkip(cmd) and not alwaysRun(cmd):     return SKIP_NO_RECORD("always_skip")
+  if alwaysRun(cmd) or cmd.always_run or cmd.observer == "none":  return RUN("always_run")
   key  := CommandKey(cmd)
   recs := store.List(key)                                   // newest first
   if anyFlaky(recs, flaky.window) and flaky.policy == "always-run": return RUN("flaky")
@@ -589,7 +643,14 @@ plan(cmd):
 
 ### 3.12 Retention and GC
 
-`skiptrace store gc` keeps the newest `gc.keep_per_command` records per command key (default 8), deletes records older than `gc.max_age` (default `720h`), and removes empty command directories. For HTTP stores it rewrites indexes, and deletes record objects with `DELETE` only when `--prune-remote` is given.
+`skiptrace store gc` keeps, per command key:
+
+- the newest `gc.keep_per_command` records (default 8), and
+- the newest record for each of up to `gc.keep_input_sets` distinct input-set digests (default 8).
+
+The input-set digest is `sha256` of the canonical JSON of the record's inputs (kind, path, value), sorted. Two runs that saw the same files with the same hashes share one slot. Repeated runs on branch A therefore do not evict the last record from branch B. Then it deletes records older than `gc.max_age` (default `720h`) that are not in those kept sets, and removes empty command directories. For HTTP stores it rewrites indexes, and deletes record objects with `DELETE` only when `--prune-remote` is given.
+
+See Q20 and Q24.
 
 ### 3.13 Versioning
 
@@ -606,14 +667,72 @@ Anyone who can write a `pass` record into a shared store can make CI skip a fail
 
 ---
 
+### 3.15 Multiple branches and worktrees
+
+Decision: do not isolate the store by branch, and do not put the branch name or commit SHA in the command key (section 3.3 already says this). A record is reusable on any branch whose current file contents, missing paths, and directory listings equal the recorded values. Partitioning by branch would make `git switch` throw away hits that are still valid.
+
+What happens on `git switch` / `git checkout`:
+
+- The working tree is the only source of truth for planning. HEAD is not. Uncommitted edits, a mixed index, and a detached HEAD are all handled the same way: hash what is on disk.
+- Commands whose inputs still match a stored passing record skip. Commands whose inputs changed run and, if the observation is complete, write another record under the same command key.
+- A package, module, or test directory that exists only on this branch has no record. It runs (`no_record`).
+- A command that no longer exists is not planned. Its records stay until GC.
+- Generated files and build outputs are `outputs` or `buildcache` and do not affect matching. A dirty `target/` from the other branch does not force tests to run.
+
+#### 3.15.1 Store location and sharing
+
+Default local store, when `.skiptrace/store` does not already exist and neither `--store` nor `SKIPTRACE_STORE` nor `store.url` is set:
+
+```
+${XDG_CACHE_HOME:-$HOME/.cache}/skiptrace/repos/<repo_id>/store
+```
+
+`repo_id` is `sha256` of the absolute `git rev-parse --git-common-dir` path when `git` works, else `sha256` of the absolute repository root. Cache and logs for that repository live beside it:
+
+```
+.../skiptrace/repos/<repo_id>/cache/statcache.v1.json
+.../skiptrace/repos/<repo_id>/cache/plan-snapshots/<worktree_id>.json
+.../skiptrace/repos/<repo_id>/cache/expand/<key>.json
+.../skiptrace/repos/<repo_id>/logs/<run id>/
+```
+
+`worktree_id` is `sha256` of the absolute worktree root. Consequences:
+
+- Switching branches in one worktree keeps the same store. Records from every branch accumulate under their command keys. Lookup still requires every input to match, so a record from the other branch cannot cause a wrong skip.
+- Additional `git worktree` checkouts of the same repository share the store and the stat cache. Each worktree has its own plan snapshot, because the dirty files differ.
+- Two clones of the same remote are different `git-common-dir` paths, so they do not share by default. `skiptrace store pull` or `SKIPTRACE_STORE` can point them at one directory if wanted.
+- `store.scope` can be `"repo"` (default) or `"worktree"`. `"worktree"` puts the store under `.../worktrees/<worktree_id>/store` instead. Use it only when worktrees must not see each other's records. It does not partition by branch.
+- There is no `store.scope: "branch"`. If a team wants that later, it would be a new question. It would lower hit rate on `git switch` and is not v1.
+- CI continues to use a workspace path (`.skiptrace/store`) restored from cache or artifact. CI does not use the XDG path.
+
+The HMAC key in `meta.json` is created once per store directory. A shared-per-repo store therefore keeps one key across branches, so records remain comparable. This does not change the known concern that the key sits in the store (section 3.5). It also does not make that concern worse than an in-tree store.
+
+#### 3.15.2 Plan snapshot
+
+After a successful plan, skiptrace writes a snapshot for this worktree: HEAD, the changed-path set, and the content hash of every `repo:` path and directory listing that planning actually computed. The changed-path set is `git diff --name-only HEAD` plus untracked and unstaged paths from `git status --porcelain=v2 -z`. Ignored files are left out unless they matched a recorded input.
+
+On the next plan, if `git` works:
+
+1. Compute the current changed-path set the same way.
+2. Take the union of the current set, the previous snapshot's set, and every path that is in one set and not the other. A file that went back to HEAD still needs its HEAD content hashed once.
+3. Add every ancestor directory of those paths (rule R3).
+4. Rehash only that set, still subject to the stat cache. Every other recorded input reuses the snapshot hash if the stat cache still agrees. If the stat cache misses, rehash that path.
+5. If `git` fails, the repository is not a git repository, or the snapshot is missing or from a different `repo_id`, fall back to the stat cache alone and rehash whatever is stale.
+
+The snapshot is a performance index. It is never a reason to skip. A mismatch between snapshot and stat cache means rehash. Any error means rehash.
+
+See Q24.
+
 ## 4. CLI interface and commands
 
 ### 4.1 Global flags
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--config PATH` | `.skiptrace/config.json` under the repository root | Config file. |
-| `--store URL_OR_PATH` | config `store.url`, else `.skiptrace/store` | Store location: a path, `file://...`, or `http(s)://...`. |
+| `--config PATH` | search order in section 4.5 | Config file. |
+| `--store URL_OR_PATH` | section 3.8 | Store location: a path, `file://...`, or `http(s)://...`. |
+| `--overhead-budget DUR` | config `overhead.max_prepare` (`5s`) | Hard cap on preparation time (section 1.5). |
+| `--no-overhead-budget` | false | Disable the preparation cap. |
 | `--store-import PATH` | none, repeatable | Extra read-only local stores to merge in, such as a restored CI cache. |
 | `--readonly` | false | Never write records. |
 | `--store-strict` | false | A store write error exits with code 4. |
@@ -641,6 +760,7 @@ Plans and runs the selected commands, or all commands if none are named. Globs u
 | `--timeout DUR` | the command's `timeout`, default `30m` | Kill the command after this long. |
 | `--kill-grace DUR` | `5s` | After the root process exits, wait this long for leftover processes, then send `SIGKILL` to the process group and to subreaped orphans. |
 | `--tag KEY=VALUE` | none, repeatable | Free-form tags, stored in the report only. |
+| `--also-always-skip` | false | Run commands that matched `always_skip`. |
 
 #### `skiptrace exec [flags] --name NAME -- COMMAND [ARGS...]`
 
@@ -676,6 +796,10 @@ Prints a capability report and the observer `auto` would choose. Checks:
 - Toolchains found: `go`, `python3`, `java`, `mvn`, `gradle`.
 
 `--format json` prints a `DoctorReport`. Exit 0 if at least one observer works, 3 if none does.
+
+#### `skiptrace init`
+
+Writes `skiptrace.json` at the repository root if it does not exist. Detects Go, Python, and Java from `go.mod`, `pyproject.toml` / `pytest.ini` / `setup.cfg` / `setup.py`, and `pom.xml` / `settings.gradle` / `settings.gradle.kts`. The file contains `"version": 1`, empty `always_run` and `always_skip`, and `"languages"` listing what was detected. It does not write `commands` (expansion happens at run time unless `--write` is used later) and does not modify any other file. Exit 0 if written. Exit 1 if `skiptrace.json` already exists. `--force` overwrites only the keys `init` would have written, and still refuses to delete `commands`.
 
 #### `skiptrace expand go|python|java [flags]`
 
@@ -738,10 +862,13 @@ type Summary struct {
 	Audited             int   `json:"audited"`
 	SoundnessViolations int   `json:"soundness_violations"`
 	SavedMS             int64 `json:"saved_ms"`
+	PrepareMS           int64 `json:"prepare_ms"`
+	BudgetMS            int64 `json:"budget_ms"`
+	OverheadExceeded    bool  `json:"overhead_exceeded"`
 }
 ```
 
-Reasons: `matched`, `no_record`, `inputs_changed`, `always_run`, `observer_unavailable`, `flaky`, `store_error`, `audit`, `mode_all`, `signature_invalid`.
+Reasons: `matched`, `no_record`, `inputs_changed`, `always_run`, `always_skip`, `overhead_budget`, `observer_unavailable`, `flaky`, `store_error`, `audit`, `mode_all`, `signature_invalid`.
 
 Incomplete reasons: `overflow`, `unknown_fid`, `parse_error`, `untraceable_exec`, `io_uring`, `open_by_handle`, `mount_namespace`, `survivor_process`, `flush_timeout`, `read_write_input`, `concurrent_modification`, `network_policy`, `daemon_not_disabled`, `fingerprint_failed`, `device_read`, `timeout`, `killed`.
 
@@ -757,7 +884,7 @@ PASS  java/core          55.0s  not recorded: network_policy
 -- 5 commands: 2 skipped, 3 ran (2 passed, 1 failed). Saved 41.2s. Observer fanotify-helper.
 ```
 
-With `--jobs 1`, command output streams live with a `[name] ` prefix. Otherwise each command's output is buffered and printed when it finishes. Full logs go to `.skiptrace/logs/<run id>/<name>.log` (slashes in names become `__`).
+With `--jobs 1`, command output streams live with a `[name] ` prefix. Otherwise each command's output is buffered and printed when it finishes. Full logs go to the logs directory from section 3.15.1, or `.skiptrace/logs/<run id>/<name>.log` when the store is in-tree (slashes in names become `__`).
 
 ### 4.4 Exit codes
 
@@ -773,7 +900,18 @@ With `--jobs 1`, command output streams live with a `[name] ` prefix. Otherwise 
 
 ### 4.5 Config file
 
-Format: JSON (`encoding/json`), path `.skiptrace/config.json`. Unknown fields are an error (`Decoder.DisallowUnknownFields`), so typos fail fast. See Q2.
+Format: JSON (`encoding/json`) only in v1. Unknown fields are an error (`Decoder.DisallowUnknownFields`), so typos fail fast. See Q2. YAML (`.skiptrace.yml` or `skiptrace.yml`) is not supported in v1, because it would need a third-party parser. Revisit only if Besmir wants it. The field names below would map one-to-one.
+
+Search order. The first file that exists is used. If more than one of the in-repo paths exists, that is an error (exit 2), so the file a reader opens is never ambiguous.
+
+1. `--config PATH`
+2. `SKIPTRACE_CONFIG`
+3. `<repo>/skiptrace.json` (the file to commit; recommended)
+4. `<repo>/.skiptrace/config.json` (still accepted)
+5. none: built-in defaults, and commands come from expansion (section 5.2)
+
+`skiptrace.json` at the repository root is the low-friction default. It is visible in the tree, it does not require a `.skiptrace/` directory, and it is the only file an adopting repository has to add.
+
 
 ```json
 {
@@ -786,7 +924,7 @@ Format: JSON (`encoding/json`), path `.skiptrace/config.json`. Unknown fields ar
     "strace": { "path": "strace" },
     "flush_timeout": "5s"
   },
-  "store": { "url": ".skiptrace/store", "require_signature": false, "trusted_keys": [] },
+  "store": { "url": "", "scope": "repo", "require_signature": false, "trusted_keys": [] },
   "env": {
     "mode": "all-minus-denylist",
     "include": [],
@@ -801,8 +939,13 @@ Format: JSON (`encoding/json`), path `.skiptrace/config.json`. Unknown fields ar
   "lookup": { "max_candidates": 8, "skip_from_observers": [] },
   "audit": { "rate": 0 },
   "flaky": { "policy": "always-run", "window": 20, "retry_on_fail": false },
-  "gc": { "keep_per_command": 8, "max_age": "720h" },
+  "gc": { "keep_per_command": 8, "keep_input_sets": 8, "max_age": "720h" },
   "hash": { "max_file_size_warn": 268435456 },
+  "overhead": { "max_prepare": "5s", "max_ratio": 0.10, "on_exceed": "run-all" },
+  "languages": [],
+  "always_run": [],
+  "always_skip": [],
+  "always_skip_in_ci": false,
   "commands": [
     {
       "name": "go/pkg/a",
@@ -831,7 +974,46 @@ Rules:
 - `name` must match `^[A-Za-z0-9._/@:+-]{1,200}$` and be unique.
 - Durations use Go `time.ParseDuration` syntax.
 - `network` is `"none"`, `"allowed"`, or `"unknown"` (default `"unknown"`).
-- Glob syntax: `**` matches any number of path segments; other wildcards follow `path.Match`. Globs match repository-relative paths with `/` separators.
+- Glob syntax: `**` matches any number of path segments; other wildcards follow `path.Match`. Globs match repository-relative paths with `/` separators, and also command names for `always_run` and `always_skip`.
+- `languages` is `["go"]`, `["python"]`, `["java"]`, or a combination. An empty list means detect from the tree (`go.mod`, Python project files, Maven or Gradle files). Detection never guesses a language that has no such file.
+- An empty or omitted `store.url` selects the shared per-repository store in section 3.15.1. Setting `"store": { "url": ".skiptrace/store" }` keeps the in-tree layout. `store.scope` is `"repo"` (default) or `"worktree"` and applies only to that default location.
+
+#### 4.5.1 `always_run` and `always_skip`
+
+Both are arrays of globs. They select commands. They do not mean "changes to these files should or should not invalidate tests."
+
+A command matches a glob if any of these is true:
+
+- its `name` matches the glob (`path.Match` rules, `**` allowed);
+- its `cwd` matches, or is under a matched directory;
+- one of its test roots matches, or is under a matched directory. Test roots: the Go package directory; the pytest or unittest directory or file; the Maven or Gradle module directory that the command tests.
+
+`always_run` has one more rule, safe because it only causes extra runs: if a command has a candidate record and any recorded `repo:` input path matches an `always_run` glob, the command runs.
+
+`always_run` wins when both would match.
+
+`always_skip`:
+
+- The command is not executed. Decision `skip`, reason `always_skip`, status `skipped`. No record is written. It cannot create a fake pass.
+- `--mode all`, `--mode verify`, `--also-always-skip`, and `always_skip_in_ci` plus a CI environment all run the command instead. CI environment means `SKIPTRACE_CI=1`, or `GITHUB_ACTIONS=true`, or `GITLAB_CI=true`, or `BUILD_BUILDID` set (Azure DevOps), or `JENKINS_URL` set.
+- Default `always_skip_in_ci` is `false`, so a local-only skip of a slow suite cannot silently drop those tests in CI.
+- An empty list (the default) skips nothing.
+
+Do not use `always_skip` to ignore documentation or generated files. Use `ignore` (paths that are not inputs) and `shadow.ignore` (new files that should not invalidate every command, Q7). Those keep the tests running. `always_skip` means "do not run these test commands."
+
+Minimal `skiptrace.json` that only forces an e2e suite and locally skips tests under `slow/`:
+
+```json
+{
+  "version": 1,
+  "always_run": ["e2e/**", "**/integration/**"],
+  "always_skip": ["slow/**"]
+}
+```
+
+Globs that match no command are ignored and listed by `skiptrace plan` as unused, so a typo is visible. They are not an error, because a directory may exist only on some branches.
+
+See Q26.
 
 ---
 
@@ -847,14 +1029,44 @@ Rules:
 
 ### 5.2 Local developer use
 
+Goal: add skiptrace without changing application code, test code, or build files.
+
 ```
 skiptrace doctor
-skiptrace expand go --write          # or: python, java --build maven|gradle
 skiptrace run
 skiptrace explain go/pkg/b           # why did this command run?
 ```
 
-The local store lives in `.skiptrace/store`. A developer can seed it from CI with `skiptrace store pull --from <http store>` and a read-only token. CI records match locally only when the environment key, fingerprints, and inputs match. Local environments often differ, so many will not match. That is safe.
+Optional, only if the team wants a committed policy:
+
+```
+skiptrace init                       # writes skiptrace.json, nothing else
+# edit always_run / always_skip if needed
+skiptrace run
+```
+
+`skiptrace expand --write` remains available to pin the command list in config. It is not required. `skiptrace run` with no `commands` (and with no config file) expands in memory each run, using the expansion cache in section 1.5.
+
+What an adopting repository does not have to change:
+
+- No imports, agents, listeners, or build-plugin changes in Go, Python, or Java source.
+- No edits to `*_test.go`, pytest files, JUnit tests, `go.mod`, `pom.xml`, or Gradle build scripts.
+- No required helper install on a developer laptop. `auto` uses `fanotify-user` or strace.
+- No `.gitignore` and no `.skiptrace/` directory, when the default outside-the-tree store is used.
+- No `skiptrace.json`, if the defaults are enough.
+
+What skiptrace does change at the command line, not in source. These are required for a correct record, and they are injected only into the argv skiptrace launches:
+
+- Go: `-count=1`, so Go's own test cache does not hide file reads. `GOCACHE` stays on.
+- pytest: `-p no:cacheprovider`.
+- Gradle: `--no-daemon`. Maven is unchanged aside from `-B` and `-pl`.
+
+A wrapper the team already runs (`make test`, a CI script) can call `skiptrace run` or `skiptrace exec` instead of the bare test command. That is the one script change. Tests invoked some other way, not through skiptrace, simply run in full.
+
+A developer can seed the local store from CI with `skiptrace store pull --from <http store>` and a read-only token. CI records match locally only when the environment key, fingerprints, and inputs match. Local environments often differ, so many will not match. That is safe. Records the developer creates locally remain in the shared per-repository store across branch switches (section 3.15).
+
+See Q25.
+
 
 On laptops, `fanotify-user` usually works (kernel 5.13+, no container). Installing the helper package gives full coverage.
 
@@ -1152,7 +1364,7 @@ Rule R9 handles them. A file that the command both reads and writes, and that is
 
 - The helper writes start and stop lines to syslog (`LOG_AUTHPRIV`) and to stderr, with caller UID, PID, marked mounts, event count, dropped-event count, and overflow count. Example: `skiptrace-observer: action=start uid=1001 pid=4242 mounts=/,/home kernel=5.14.0-427.el9 version=v1.0.0`.
 - Administrators can add an auditd rule on helper execution: `-w /usr/libexec/skiptrace/skiptrace-observer -p x -k skiptrace`.
-- The main binary writes `.skiptrace/logs/<run id>/run.json` with the observer, the decisions, and the record IDs written.
+- The main binary writes `run.json` in the logs directory from section 3.15.1 (or `.skiptrace/logs/<run id>/` when the store is in-tree) with the observer, the decisions, prepare time, budget, and the record IDs written.
 - `FAN_ENABLE_AUDIT` applies only to permission events, which skiptrace does not use.
 
 ### 7.11 Other cases
@@ -1222,7 +1434,7 @@ For `python-basic`, one scenario adds `tests/unit/conftest.py` and expects `py/t
 
 ### 8.6 Performance benchmarks
 
-Scripts in `bench/` run each fixture and two larger open-source projects (vendored snapshots, for air-gapped runs) under each observer and under none. They report wall time, CPU time, and events per second. v1 targets: fanotify-helper overhead at most 10 percent of wall time, strace at most 60 percent, and planning 1,000 commands with a warm stat cache in under 2 seconds. These are goals to measure, not measured facts.
+Scripts in `bench/` run each fixture and two larger open-source projects (vendored snapshots, for air-gapped runs) under each observer and under none. They report wall time, CPU time, and events per second. v1 targets: fanotify-helper overhead at most 10 percent of wall time, strace at most 60 percent, and planning 1,000 commands with a warm stat cache in under 2 seconds. A run whose preparation would exceed `min(5s, 0.10 * T_full)` must fall back to running every command, and the test asserts that no command was skipped in that run. A fixture that `git switch`es between two branches, each with a distinct passing input set, must skip on the return switch after GC would have run. These are goals to measure, not measured facts.
 
 ### 8.7 Security tests
 
@@ -1249,7 +1461,7 @@ skiptrace/
     skiptrace-observer/main.go  privileged fanotify helper, small and separately reviewed
   internal/
     cli/                        subcommand flag parsing, exit codes
-    config/                     config types, defaults, strict decoding, validation, digest
+    config/                     config types, search order, always_run/always_skip, defaults, strict decoding, validation, digest
     model/                      KeyMaterial, Record, Input, Signature, canonical JSON, ObserverSem
     hash/                       file and listing hashes, stat cache
     pathnorm/                   zones, root discovery, normalization, glob matching
@@ -1295,6 +1507,7 @@ skiptrace/
     rpm/skiptrace.spec
     deb/
     selinux/                    later
+  skiptrace.json                optional committed config; none in this repo unless added later
   docs/
     spec.md                     this spec, kept current
     observers.md
@@ -1329,9 +1542,13 @@ Decisions L1 to L7 are settled and not repeated here. Each question below has a 
 17. **Q17. Gradle daemon.** Default: refuse to record Gradle commands that lack `--no-daemon` or `org.gradle.daemon=false`. Alternative: always run them.
 18. **Q18. Concurrency.** Default: `jobs = NumCPU` under the helper and strace, forced to 1 under `fanotify-user`.
 19. **Q19. Python command granularity.** Default: one command per test directory. Alternative: one per test file, which selects more finely but starts the interpreter more often.
-20. **Q20. Retention.** Default: 8 records per command, at most 30 days (`gc.max_age = 720h`), with a weekly `skiptrace store gc` job.
+20. **Q20. Retention.** Default: 8 newest records per command and up to 8 distinct input-set digests per command, at most 30 days (`gc.max_age = 720h`), with a weekly `skiptrace store gc` job.
 21. **Q21. Architectures.** Default: `linux/amd64` and `linux/arm64`.
 22. **Q22. Release signing for air-gapped use.** Default: `cosign sign-blob` with a KMS or HSM key and no transparency log, plus `rpmsign` for RPMs. Alternative: GPG only.
+23. **Q23. Overhead budget.** Default: fail-open as in section 1.5. `max_prepare` 5s, `max_ratio` 0.10, on exceed run every command and revoke planned skips. Alternative: a higher cap, or `--no-overhead-budget` as the default (not recommended).
+24. **Q24. Multiple branches.** Default: no per-branch store. Shared per-repository store outside the worktree, content-addressed matching, GC keeps up to 8 distinct input sets per command plus the newest 8 records. Alternative: in-tree `.skiptrace/store` only, or `store.scope: "worktree"`. Per-branch isolation is not offered in v1.
+25. **Q25. Adoption friction.** Default: `skiptrace run` with no config and no source or build-file edits; flags injected only on the launched argv (`-count=1`, `-p no:cacheprovider`, `--no-daemon`). `skiptrace.json` is optional. Alternative: require `expand --write` so the command list is always pinned in config.
+26. **Q26. Config file and always-run / always-skip.** Default: JSON `skiptrace.json` at the repo root (`.skiptrace/config.json` still accepted; two files is an error). No YAML in v1. `always_run` and `always_skip` are command selectors by name, cwd, and test root; `always_run` also matches recorded repo input paths. `always_run` wins. `always_skip` writes no record and is ignored in CI unless `always_skip_in_ci` is true. Path-as-input exclusion stays `ignore` / `shadow.ignore`.
 
 ---
 
@@ -1341,15 +1558,15 @@ Each step ends with passing tests. A coding agent can follow the steps in order.
 
 1. `go.mod`, `Makefile`, `.github/workflows/ci.yml` with `go vet` and unit tests.
 2. `internal/model`: the types in sections 3.3, 3.7, and 4.3, canonical JSON, record ID, `ObserverSem = 1`. Golden tests.
-3. `internal/config`: types, defaults, strict decoding, validation, digest.
+3. `internal/config`: types, search order (`skiptrace.json`, `.skiptrace/config.json`), `always_run` / `always_skip`, defaults, strict decoding, validation, digest.
 4. `internal/hash`: file hash, listing hash, stat cache with the racy guard.
 5. `internal/pathnorm`: zones, root discovery (`go env`, Python, Java), normalization, glob matching.
-6. `internal/store` and `internal/store/local`: list, read, atomic write, gc, signing.
+6. `internal/store` and `internal/store/local`: list, read, atomic write, gc with `keep_input_sets`, XDG per-repo location, signing.
 7. `internal/observe`: the `Observer` interface and `Event` type, plus a fake observer in `internal/testutil`.
 8. `internal/record`: rules R1 to R12 against the fake observer. Table tests.
-9. `internal/plan`: lookup and explain.
+9. `internal/plan`: lookup, explain, overhead budget (section 1.5), plan snapshot (section 3.15.2).
 10. `internal/runner`: process groups, subreaper, timeouts, kill grace, log capture.
-11. `internal/report` and `internal/cli`: `run`, `plan`, `explain`, `exec`, and `version` with `--observer none` and the fake observer. Exit codes.
+11. `internal/report` and `internal/cli`: `run`, `plan`, `explain`, `exec`, `init`, and `version` with `--observer none` and the fake observer. Exit codes. Zero-config expansion.
 12. `internal/observe/strace`: launcher, parser, golden tests, integration test. This is the first real observer because it needs no privilege.
 13. `testdata/fixtures/go-basic`, `python-basic`, `java-maven`, and `e2e/harness_test.go`. Run the scenarios under strace.
 14. `cmd/skiptrace-observer` and the helper client in `internal/observe/fanotify`. Integration tests on runners with `sudo setcap`.
