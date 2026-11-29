@@ -28,6 +28,20 @@ func TestDebPostinstFailsWhenSetcapMissing(t *testing.T) {
 	}
 }
 
+func TestDebPreinstCreatesGroup(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("deb", "preinst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !strings.Contains(text, "groupadd --system skiptrace") {
+		t.Fatalf("preinst does not create the skiptrace group:\n%s", text)
+	}
+	if strings.Contains(text, "|| :") || strings.Contains(text, "|| true") {
+		t.Fatalf("preinst swallows a failed groupadd:\n%s", text)
+	}
+}
+
 func TestRPMPostFailsClosedOnSetcap(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("rpm", "skiptrace.spec"))
 	if err != nil {

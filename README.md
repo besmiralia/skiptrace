@@ -6,7 +6,16 @@ It is a local Linux tool. There is no service, account, or upload. Records stay 
 
 ## Install
 
-Build the binary from this repository. It needs Go 1.27.
+Download a release archive for Linux amd64 or arm64 from this repository's GitHub Releases. A release is a `vX.Y.Z` tag. Merging to `main` does not publish one.
+
+```bash
+tar -xzf skiptrace_1.0.0_linux_amd64.tar.gz
+sudo install -m 0755 skiptrace /usr/local/bin/skiptrace
+```
+
+The `.deb` and `.rpm` on the same release install `skiptrace` to `/usr/bin` and `skiptrace-observer` to `/usr/libexec/skiptrace/skiptrace-observer` with `cap_sys_admin+ep`.
+
+To build from this repository instead, Go 1.27 is required. That binary prints `dev` from `skiptrace version`.
 
 ```bash
 go build -o skiptrace ./cmd/skiptrace
@@ -47,7 +56,7 @@ Those lines are the whole report. The test command's own output is kept for the 
 
 Exit 0 means every selected command passed or was skipped. Exit 1 means a command failed. Exit 2 means the config or the tests file could not be loaded.
 
-`skiptrace gc` deletes old records from the local store. `skiptrace version` prints the version.
+`skiptrace gc` deletes old records from the local store. `skiptrace version` prints the release tag and commit, or `dev` for a binary built from source.
 
 ## The two files
 
@@ -353,6 +362,29 @@ jobs:
 `record` on the default branch runs every command and stores what each one read. `run` on other branches reuses the cached store and executes only the commands that read something new. Install `strace` on the runner image, or install the helper, and confirm with `skiptrace doctor` in an earlier step. If `doctor` exits 3, this job still runs the tests and stores nothing, so the next job cannot skip.
 
 `skiptrace gc` removes records older than `gc.max_age` (720 hours by default) after a command has more stored runs than `gc.keep_per_command` (8 by default). Records are shared across branches of the same repository: a passing observation is reused wherever the inputs still match, including after a branch switch.
+
+## Releasing
+
+A merge to `main` runs the test workflow. It does not publish a release. Publishing happens only when an annotated semver tag is pushed, and `.github/workflows/release.yml` runs GoReleaser.
+
+Cut the release from a commit that is already on `main` and whose tests passed:
+
+```bash
+git checkout main
+git pull
+git tag -a v1.2.3 -m "skiptrace v1.2.3"
+git push origin v1.2.3
+```
+
+`v1.2.3` is a stable release. `v1.2.3-rc.1` is marked prerelease. The workflow rejects a lightweight tag. Do not move a tag after it has been pushed. Ship the next patch version instead.
+
+The tag is the version. GoReleaser injects it with `-X` into `skiptrace version` and into the version stored on records. Nothing in the source tree is edited to bump a version number.
+
+GoReleaser builds `skiptrace` and `skiptrace-observer` for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`, `-trimpath`), packs both into one `.tar.gz` per architecture, builds the deb and rpm, and writes `SHA256SUMS` over the artifacts. Those files are the GitHub Release.
+
+v1.0.0 is the first release. The commands this repository implements are the v1 contract, so the first tag is v1.0.0.
+
+Checksum signing and an Artifactory upload are not part of the workflow. Both need a release key and a repository URL, and neither is stored in this repository. `SHA256SUMS` is what a later signing step would sign.
 
 ## Flags
 

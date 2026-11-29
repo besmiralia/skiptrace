@@ -16,6 +16,12 @@ import (
 	"syscall"
 )
 
+// version and commit are stamped by the release build (-X main.version, -X main.commit).
+var (
+	version = "dev"
+	commit  = ""
+)
+
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "--probe" {
 		repo := "."
@@ -79,7 +85,7 @@ func runSubcommand() {
 	if len(parts) == 0 {
 		os.Exit(2)
 	}
-	auditLog("start uid=" + fmt.Sprint(os.Getuid()))
+	auditLog(fmt.Sprintf("start uid=%d version=%s commit=%s", os.Getuid(), version, commit))
 	childOut, childErr, eventLines, exitCode := observeAndRun(parts, repo)
 	if len(childOut) > 0 {
 		_, _ = os.Stdout.Write(childOut)
@@ -99,7 +105,7 @@ func flagString(name, def string) string {
 }
 
 func runFanotifyLoop() int {
-	auditLog("fanotify listener start")
+	auditLog(fmt.Sprintf("fanotify listener start version=%s commit=%s", version, commit))
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
