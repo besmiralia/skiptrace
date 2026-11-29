@@ -1,0 +1,136 @@
+# Publishes GitHub Releases for annotated version tags only.
+# .github/workflows/release.yml is the only workflow that runs `goreleaser release`.
+# A merge to main does not publish.
+version: 2
+
+project_name: skiptrace
+
+builds:
+  - id: skiptrace
+    main: ./cmd/skiptrace
+    binary: skiptrace
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version=v{{ .Version }} -X main.commit={{ .Commit }} -X github.com/besmiralia/skiptrace/internal/model.ToolVersion=v{{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+  - id: skiptrace-observer
+    main: ./cmd/skiptrace-observer
+    binary: skiptrace-observer
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version=v{{ .Version }} -X main.commit={{ .Commit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    hooks:
+      post:
+        - mkdir -p dist/nfpm/{{ .Os }}_{{ .Arch }}
+        - cp -p "{{ .Path }}" dist/nfpm/{{ .Os }}_{{ .Arch }}/skiptrace-observer
+
+# One archive holds both binaries. The tool is Linux-only.
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+# Packages install the CLI to /usr/bin and the helper to /usr/libexec/skiptrace.
+nfpms:
+  - package_name: skiptrace
+    # ConventionalFileName puts "~" in prerelease names. GitHub rewrites that
+    # character in asset names, so SHA256SUMS would not match the download.
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Arch }}{{ .ConventionalExtension }}"
+    vendor: skiptrace
+    homepage: https://github.com/besmiralia/skiptrace
+    maintainer: Besmir Alia <skiptrace@example.com>
+    description: |-
+      Runs the test commands you list and skips a command whose inputs are unchanged.
+    license: Apache-2.0
+    section: utils
+    formats:
+      - deb
+      - rpm
+    # Only the CLI is installed automatically, into /usr/bin. The helper is
+    # added below so it lands in libexec instead of beside the CLI.
+    ids:
+      - skiptrace
+    bindir: /usr/bin
+    contents:
+      - dst: /usr/libexec/skiptrace
+        type: dir
+        file_info:
+          mode: 0750
+          owner: root
+          group: skiptrace
+      - src: dist/nfpm/{{ .Os }}_{{ .Arch }}/skiptrace-observer
+        dst: /usr/libexec/skiptrace/skiptrace-observer
+        file_info:
+          mode: 0750
+          owner: root
+          group: skiptrace
+    scripts:
+      preinstall: packaging/deb/preinst
+      postinstall: packaging/deb/postinst
+    overrides:
+      deb:
+        dependencies:
+          - libcap2-bin
+      rpm:
+        dependencies:
+          - libcap
+        file_name_template: '{{ .PackageName }}-{{ .Version }}-1.{{ if eq .Arch "amd64" }}x86_64{{ else if eq .Arch "arm64" }}aarch64{{ else }}{{ .Arch }}{{ end }}.rpm'
+    deb:
+      lintian_overrides:
+        - statically-linked-binary
+    rpm:
+      summary: Test impact analysis for a listed set of commands
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+source:
+  enabled: true
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "(?i)^merge "
+      - "(?i)^merge pull request"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+release:
+  github:
+    owner: besmiralia
+    name: skiptrace
+  draft: false
+  prerelease: auto
+  mode: replace
+  name_template: "skiptrace {{ .Tag }}"
+  header: |
+    Linux amd64 and arm64 archives, plus deb and rpm packages.
+
+    The archive contains `skiptrace` and `skiptrace-observer`. The packages install `skiptrace` to `/usr/bin` and `skiptrace-observer` to `/usr/libexec/skiptrace/` with `cap_sys_admin+ep`.
+
+    Check `SHA256SUMS` before installing.
+  footer: |
+    Source builds print `dev`. This release stamps `skiptrace version` with the tag.

@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestVersionLineUsesReleaseStamp(t *testing.T) {
+	prevVersion, prevCommit := version, commit
+	t.Cleanup(func() {
+		version, commit = prevVersion, prevCommit
+	})
+
+	version, commit = "dev", ""
+	if got := versionLine(); got != "skiptrace dev" {
+		t.Fatalf("source build: %q", got)
+	}
+	version, commit = "v1.0.0", "0123456789abcdef"
+	if got := versionLine(); got != "skiptrace v1.0.0 (0123456789abcdef)" {
+		t.Fatalf("release build: %q", got)
+	}
+}
+
 func TestObserverFlagHelpOmitsFake(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var observer string
