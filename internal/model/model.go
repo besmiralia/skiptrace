@@ -12,8 +12,12 @@ const (
 	Schema      = 1
 	ObserverSem = 1
 	FlakyWindow = 20
-	ToolVersion = "v1.0.0"
 )
+
+// ToolVersion is stored on each record. The release build overrides it with
+// -X github.com/besmiralia/skiptrace/internal/model.ToolVersion=<tag>.
+// Source builds stay "dev".
+var ToolVersion = "dev"
 
 type KeyMaterial struct {
 	Schema      int               `json:"schema"`

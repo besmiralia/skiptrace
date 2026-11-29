@@ -1074,18 +1074,16 @@ A second example, `examples/github-actions/skiptrace-artifactory-store.yml`, rep
 
 Jenkins and GitLab examples are outside v1, but the CLI covers them: `skiptrace store pull`, `skiptrace run`, `skiptrace store push`.
 
-### 5.5 Signing and publishing to Artifactory
+### 5.5 Signing and publishing
 
-The release workflow (`.github/workflows/release.yml` in the skiptrace repository) runs on a signed tag `vX.Y.Z`:
+The release workflow (`.github/workflows/release.yml`) runs only when an annotated tag `vX.Y.Z` or `vX.Y.Z-*` is pushed. A merge to `main` does not publish a release. GoReleaser (`.goreleaser.yaml`) builds the artifacts:
 
-1. Build `cmd/skiptrace` and `cmd/skiptrace-observer`. There is no preload library to build.
-2. Build both binaries with `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$TAG -X main.commit=$SHA"` for `linux/amd64` and `linux/arm64`.
-3. Record `go version -m` output for each binary as a minimal SBOM. Optionally generate SPDX or CycloneDX with an approved internal tool.
-4. Write `SHA256SUMS` over every artifact, and one `<artifact>.sha256` file per tarball.
-5. Sign. Air-gapped default: a detached signature over `SHA256SUMS` with a release key held in the internal KMS or HSM, using `cosign sign-blob --key <kms-uri> --tlog-upload=false`, or GPG with a hardware-held key. Sigstore keyless signing needs the public Fulcio and Rekor services, so it is out for air-gapped use. See Q22.
-6. Package RPM (`packaging/rpm/skiptrace.spec`) and DEB (`packaging/deb/`). Each package installs `skiptrace` to `/usr/bin` and the helper to `/usr/libexec/skiptrace/`, creates group `skiptrace`, sets the helper to `root:skiptrace` mode `0750`, and runs `setcap cap_sys_admin+ep` on it in `%post` or `postinst`. If `setcap` is missing or fails, the script fails. It must not skip the call or append `|| :`. Sign RPMs with `rpmsign`. Sign the Debian repository metadata with the repository's GPG key.
-7. Publish to Artifactory with `curl -T` (or the JFrog CLI if approved), sending `X-Checksum-Sha256`: tarballs, checksum files, and signatures to a generic repository; RPMs to a YUM repository; DEBs to a Debian repository.
-8. Consumers verify the `SHA256SUMS` signature, then the tarball checksum. Section 5.3 shows the checksum step.
+1. Build `cmd/skiptrace` and `cmd/skiptrace-observer` for `linux/amd64` and `linux/arm64` with `CGO_ENABLED=0`, `-trimpath`, and `-ldflags "-s -w -X main.version=$TAG -X main.commit=$SHA"`. The CLI build also sets `model.ToolVersion`. There is no preload library.
+2. Pack both binaries, the license, and the README into one `.tar.gz` per architecture. `SHA256SUMS` covers every artifact. `go version -m` on a released binary is the minimal SBOM: module versions, the commit, and the injected version.
+3. Build a deb and an rpm. Each package installs `skiptrace` to `/usr/bin` and the helper to `/usr/libexec/skiptrace/`, creates group `skiptrace`, sets the helper to `root:skiptrace` mode `0750`, and runs `setcap cap_sys_admin+ep` in `postinst`. If `setcap` is missing or fails, the script fails. It must not skip the call or append `|| :`. `packaging/rpm/skiptrace.spec` remains the reference for that scriptlet.
+4. Publish the archives, packages, source archive, and `SHA256SUMS` to the GitHub Release for that tag.
+
+Checksum signing and the Artifactory upload are not in this workflow. Both need a release key and a repository URL, and neither belongs in the repository. When those exist, sign `SHA256SUMS` with a detached signature from the key held in KMS or an HSM (`cosign sign-blob --key <kms-uri> --tlog-upload=false`, or GPG). Sigstore keyless signing needs the public Fulcio and Rekor services, so it is out for air-gapped use. Then upload the tarballs, packages, checksums, and signatures. Consumers verify the `SHA256SUMS` signature, then the artifact checksum.
 
 ### 5.6 When instrumentation is unavailable
 

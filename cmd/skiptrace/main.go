@@ -13,7 +13,15 @@ import (
 	"github.com/besmiralia/skiptrace/internal/engine"
 )
 
-const version = "v1.0.0"
+// version and commit are stamped by the release build:
+//
+//	-X main.version=<tag> -X main.commit=<sha>
+//
+// A binary built with go build stays "dev".
+var (
+	version = "dev"
+	commit  = ""
+)
 
 // observerFlagUsage is the production help line. "fake" is test-only
 // (-tags skiptrace_fake) and must not be advertised here.
@@ -34,7 +42,7 @@ func main() {
 	case "gc":
 		os.Exit(cmdGC(os.Args[2:]))
 	case "version":
-		fmt.Println("skiptrace", version)
+		fmt.Println(versionLine())
 		os.Exit(0)
 	default:
 		usage()
@@ -44,6 +52,13 @@ func main() {
 
 func usage() {
 	fmt.Fprintf(os.Stderr, "Usage: skiptrace <run|record|doctor|gc|version> [flags]\n")
+}
+
+func versionLine() string {
+	if commit == "" {
+		return "skiptrace " + version
+	}
+	return "skiptrace " + version + " (" + commit + ")"
 }
 
 type runOpts struct {
