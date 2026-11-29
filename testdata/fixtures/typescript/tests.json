@@ -1,0 +1,28 @@
+{
+  "commands": [
+    {
+      "name": "ts/node",
+      "argv": ["node", "--test", "test/app.test.ts"],
+      "cwd": ".",
+      "lang": ["typescript"]
+    },
+    {
+      "name": "ts/npm",
+      "argv": ["npm", "test"],
+      "cwd": ".",
+      "lang": ["typescript"]
+    },
+    {
+      "name": "ts/pnpm",
+      "argv": ["pnpm", "test"],
+      "cwd": ".",
+      "lang": ["typescript"]
+    },
+    {
+      "name": "ts/yarn",
+      "argv": ["yarn", "test"],
+      "cwd": ".",
+      "lang": ["typescript"]
+    }
+  ]
+}

@@ -94,8 +94,19 @@ func BuildEnvMap(hmacKey []byte, cfg *config.EnvCfg) map[string]string {
 
 // GoAlwaysInputs documents always-recorded paths for Go (closed decision #9).
 func GoAlwaysInputs(repoRoot string) []string {
+	return existingRootFiles(repoRoot, "go.mod", "go.sum")
+}
+
+// JSAlwaysInputs are the root manifest and lockfiles for npm, pnpm, and Yarn.
+// A change reruns every command, including one that never opens the lockfile.
+// Yarn Classic and Yarn Berry both use yarn.lock.
+func JSAlwaysInputs(repoRoot string) []string {
+	return existingRootFiles(repoRoot, "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock")
+}
+
+func existingRootFiles(repoRoot string, rels ...string) []string {
 	var paths []string
-	for _, rel := range []string{"go.mod", "go.sum"} {
+	for _, rel := range rels {
 		p := filepath.Join(repoRoot, rel)
 		if _, err := os.Stat(p); err == nil {
 			paths = append(paths, p)

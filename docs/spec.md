@@ -122,7 +122,7 @@ The command-list format is skiptrace's own.
 ### 1.4 Non-goals for v1
 
 - Selecting single tests inside a command. Split the command in the tests file. There is no `skiptrace expand`.
-- Entity-level dependencies. Section 6.4 specifies them as later work.
+- Entity-level dependencies. Section 6.5 specifies them as later work.
 - macOS and Windows.
 - Remote execution, sharding across machines, or a server process.
 
@@ -480,7 +480,7 @@ The recorder applies these rules to turn raw events into inputs. Each rule cover
 | R9 writes | After the command exits, the recorder `lstat`s every observed input. If its `ctime` is at or after the command start, or `readlink` reported ` (deleted)`, or a `close_write` or `modify` event arrived for it: drop it if it matches `outputs`; drop it as an output if the command created it (it was absent at start per the stat cache, or its first event was a write); otherwise the record is incomplete (`read_write_input`). | The content hashed at run end may differ from the content the command read. |
 | R10 external change | If a `repo` input changed during the run and no write event from the command explains it, the record is incomplete (`concurrent_modification`). | Another process editing the tree mid-run. |
 | R11 network | Under strace, a `connect` to a non-loopback address, or to a Unix socket outside the command's own temporary files, sets `network_used`. Such a record is not stored unless the endpoint matches `network.allow`. fanotify cannot see sockets. There is no preload observer in v1. | Results that depend on external services. See Q4. |
-| R12 incomplete events | Queue overflow, an unresolved relative path, an unparseable strace line, `io_uring_setup`, or a pid that cannot be attributed: the record is incomplete and is not stored. | Unknown inputs. |
+| R12 incomplete events | Queue overflow, an unresolved relative path, an unparseable strace line, an `io_uring_setup` with `IORING_SETUP_SQPOLL` (or a setup whose flags could not be read), or a pid that cannot be attributed: the record is incomplete and is not stored. An `io_uring_setup` without `IORING_SETUP_SQPOLL` is libuv's epoll ring; file opens from that process still appear as `openat`. | Unknown inputs. |
 
 `skiptrace expand` writes `"network": "none"` for generated commands only when `--offline` is passed.
 
@@ -1099,7 +1099,7 @@ Checksum signing and the Artifactory upload are not in this workflow. Both need 
 
 ## 6. Language-specific extensions
 
-All v1 language support is file-level (L3). Commands come from the explicit tests file. skiptrace does not expand them and does not inject flags. Section 6.4 describes entity-level work, which is not v1.
+All v1 language support is file-level (L3). Commands come from the explicit tests file. skiptrace does not expand them and does not inject flags. Section 6.5 describes entity-level work, which is not v1.
 
 ### 6.1 Go
 
@@ -1149,7 +1149,18 @@ Later:
 
 - Class-level dependencies from `-Xlog:class+load` (JDK 9+ unified logging, no agent). Method level from JaCoCo or a custom `java.lang.instrument` agent.
 
-### 6.4 Entity-level tracking (later, not v1)
+### 6.4 Node and TypeScript
+
+File-level, same rule as the other fixtures: the tests file names each command and skiptrace runs that argv unchanged.
+
+- Node 24 runs `.ts` files by stripping types, so `node --test` on a TypeScript file opens the `.ts` source. An edit to a file the command opened reruns it.
+- Type stripping erases `import type` and does not open that module. A command that must notice a type-only change includes `tsc --noEmit` in the same argv. A command that runs emitted JavaScript includes `tsc` in that same argv, and the emit directory belongs in `outputs`.
+- Always-inputs, when the file exists at the repository root: `package.json`, `package-lock.json`, `pnpm-lock.yaml`, and `yarn.lock`. A change reruns every command, including one that never opens the lockfile. Yarn Classic and Yarn Berry both use `yarn.lock`.
+- `npm test`, `pnpm test`, and `yarn test` run the package `test` script in a child process. strace follows that child, so the files the test opens are inputs. Node 24's epoll `io_uring` does not hide those opens (section 7.11). A watch process or a package-manager daemon that keeps running after the traced command exits is outside the trace.
+- Files opened under `node_modules` are inputs. That tree is not an output and not ignored.
+- The checked-in fixtures are `testdata/fixtures/node` (Node's test runner, npm, pnpm, and Yarn Classic), `testdata/fixtures/typescript` (the same, on `.ts` files), and `testdata/fixtures/yarn-berry` (`corepack yarn@4.12.0 test`).
+
+### 6.5 Entity-level tracking (later, not v1)
 
 Entity-level tracking narrows a file input to the parts of the file that the command used. A change to an unused function in a read file would then not rerun the command.
 
@@ -1190,6 +1201,8 @@ Rules that keep it safe:
 ### 7.3 `go.mod`, `go.sum`, build files, and lockfiles
 
 They are always-inputs (R7). A `go.sum` change reruns every Go command in that module, and a `pom.xml` change reruns every Maven command. This is coarse and correct. A later refinement can map `go.sum` lines to the module directories each command opened under `GOMODCACHE`.
+
+`package.json`, `package-lock.json`, `pnpm-lock.yaml`, and `yarn.lock` at the repository root are always-inputs of every command when the file exists. A change reruns the list, including a command that never opens the lockfile.
 
 ### 7.4 Dynamic loading
 
@@ -1251,7 +1264,7 @@ Rule R9 handles them. A file that the command both reads and writes, and that is
 ### 7.11 Other cases
 
 - 32-bit processes on x86-64: fanotify and strace see them.
-- `io_uring`: opens submitted through `io_uring` are not syscalls, so strace cannot see them. fanotify does see them. Under strace, `io_uring_setup` makes the record incomplete.
+- `io_uring`: file opens submitted through `io_uring` are not `openat`, so strace cannot see them. fanotify does see them. Libuv's file ring is the one created with `IORING_SETUP_SQPOLL`. Node 24 also calls `io_uring_setup` without that flag to batch epoll; those file opens still show up as `openat`, and that ring does not make the record incomplete. A setup with `IORING_SETUP_SQPOLL`, or a setup whose flags cannot be read, does.
 - Large files are hashed by streaming. A warning is logged above `hash.max_file_size_warn` (default 256 MiB).
 - Paths that are not valid UTF-8 are stored with each invalid byte written as `%XX` and each literal `%` as `%25`. The encoding is reversible and stable.
 - Tests that rewrite the working tree (golden-file updates with `-update`): R9 or R10 makes the run non-reusable.
@@ -1338,11 +1351,11 @@ skiptrace/
   internal/                     config, engine, observe, plan, record, store, doctor, hash
   packaging/deb/postinst        setcap; fails if setcap is missing
   packaging/rpm/skiptrace.spec  %post setcap; fails closed
-  testdata/fixtures/            go, python, java, with tests.json
+  testdata/fixtures/            go, python, java, node, typescript, yarn-berry, with tests.json
   e2e/
   examples/github-actions/
   docs/spec.md
-  .github/workflows/ci.yml      actions/checkout@v6, actions/setup-go@v6, Go 1.27.x
+  .github/workflows/ci.yml      actions/checkout@v6, actions/setup-go@v6, Go 1.27.x, actions/setup-node@v7, Node 24
 ```
 
 There is no `preload/`, no `fanotify-user` package, no HTTP store, and no `init` / `exec` / `plan` / `explain` command. The `fake` observer is compiled only with `-tags skiptrace_fake`.

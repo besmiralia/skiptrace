@@ -79,7 +79,8 @@ func repoRel(repoRoot, abs string) string {
 	return "repo:" + filepath.ToSlash(rel)
 }
 
-// Build applies R1 content, R2 listing, R3 shadow (ancestors), and Go always-inputs.
+// Build applies R1 content, R2 listing, R3 shadow (ancestors), and the Go and
+// JavaScript always-inputs at the repository root.
 func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, duration time.Duration, stdout, stderr []byte, goToolchain string) (*model.Record, error) {
 	inputMap := map[string]model.Input{}
 
@@ -162,6 +163,11 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 	}
 
 	for _, p := range envkey.GoAlwaysInputs(b.RepoRoot) {
+		if err := addFile(p); err != nil {
+			b.MarkIncomplete("hash_error")
+		}
+	}
+	for _, p := range envkey.JSAlwaysInputs(b.RepoRoot) {
 		if err := addFile(p); err != nil {
 			b.MarkIncomplete("hash_error")
 		}

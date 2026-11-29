@@ -1,0 +1,10 @@
+{
+  "commands": [
+    {
+      "name": "node/yarn-berry",
+      "argv": ["corepack", "yarn@4.12.0", "test"],
+      "cwd": ".",
+      "lang": ["node"]
+    }
+  ]
+}

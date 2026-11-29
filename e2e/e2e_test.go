@@ -65,10 +65,68 @@ func copyDir(src, dst string) error {
 	})
 }
 
+func requireNode24(t *testing.T) {
+	t.Helper()
+	out, err := exec.Command("node", "-p", "process.versions.node").Output()
+	if err != nil {
+		t.Fatalf("node 24 is required: %v", err)
+	}
+	ver := strings.TrimSpace(string(out))
+	major, _, _ := strings.Cut(ver, ".")
+	if major != "24" {
+		t.Fatalf("node 24 is required, found %s", ver)
+	}
+}
+
+func requireOnPath(t *testing.T, name string) {
+	t.Helper()
+	if _, err := exec.LookPath(name); err != nil {
+		t.Fatalf("%s is required on PATH", name)
+	}
+}
+
+// requireJSFixtureTools is the toolchain for the node and typescript fixtures:
+// Node 24, npm, pnpm, and Yarn Classic. Yarn Berry is a separate fixture.
+func requireJSFixtureTools(t *testing.T) {
+	t.Helper()
+	requireStrace(t)
+	requireNode24(t)
+	requireOnPath(t, "npm")
+	requireOnPath(t, "pnpm")
+	requireOnPath(t, "yarn")
+	out, err := exec.Command("yarn", "--version").Output()
+	if err != nil {
+		t.Fatalf("yarn --version: %v", err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(out)), "1.") {
+		t.Fatalf("node and typescript fixtures run Yarn Classic (1.x); found %s", strings.TrimSpace(string(out)))
+	}
+}
+
+func requireYarnBerry(t *testing.T) {
+	t.Helper()
+	requireStrace(t)
+	requireNode24(t)
+	requireOnPath(t, "corepack")
+}
+
+func requireFixtureTools(t *testing.T, lang string) {
+	t.Helper()
+	switch lang {
+	case "node", "typescript":
+		requireJSFixtureTools(t)
+	case "yarn-berry":
+		requireYarnBerry(t)
+	default:
+		requireStrace(t)
+	}
+}
+
 func TestStraceRecordThenSkip(t *testing.T) {
 	requireStrace(t)
-	for _, lang := range []string{"go", "python", "java"} {
+	for _, lang := range []string{"go", "python", "java", "node", "typescript", "yarn-berry"} {
 		t.Run(lang, func(t *testing.T) {
+			requireFixtureTools(t, lang)
 			root := copyFixture(t, lang)
 			cfg := filepath.Join(root, "skiptrace.json")
 			ctx := context.Background()
@@ -143,6 +201,30 @@ func TestStraceInputChangeNoSkip_Java(t *testing.T) {
 	})
 }
 
+func TestStraceInputChangeNoSkip_Node(t *testing.T) {
+	requireJSFixtureTools(t)
+	testInputChange(t, "node", "app.js", func(p string) error {
+		b, _ := os.ReadFile(p)
+		return os.WriteFile(p, append(b, '\n'), 0644)
+	})
+}
+
+func TestStraceInputChangeNoSkip_TypeScript(t *testing.T) {
+	requireJSFixtureTools(t)
+	testInputChange(t, "typescript", "app.ts", func(p string) error {
+		b, _ := os.ReadFile(p)
+		return os.WriteFile(p, append(b, '\n'), 0644)
+	})
+}
+
+func TestStraceInputChangeNoSkip_YarnBerry(t *testing.T) {
+	requireYarnBerry(t)
+	testInputChange(t, "yarn-berry", "app.js", func(p string) error {
+		b, _ := os.ReadFile(p)
+		return os.WriteFile(p, append(b, '\n'), 0644)
+	})
+}
+
 func testAncestorNewFile(t *testing.T, lang string) {
 	t.Helper()
 	requireStrace(t)
@@ -165,6 +247,99 @@ func testAncestorNewFile(t *testing.T, lang string) {
 func TestStraceAncestorNewFileNoSkip_Go(t *testing.T)     { testAncestorNewFile(t, "go") }
 func TestStraceAncestorNewFileNoSkip_Python(t *testing.T) { testAncestorNewFile(t, "python") }
 func TestStraceAncestorNewFileNoSkip_Java(t *testing.T)   { testAncestorNewFile(t, "java") }
+
+func TestStraceAncestorNewFileNoSkip_Node(t *testing.T) {
+	requireJSFixtureTools(t)
+	testAncestorNewFile(t, "node")
+}
+
+func TestStraceAncestorNewFileNoSkip_TypeScript(t *testing.T) {
+	requireJSFixtureTools(t)
+	testAncestorNewFile(t, "typescript")
+}
+
+func TestStraceAncestorNewFileNoSkip_YarnBerry(t *testing.T) {
+	requireYarnBerry(t)
+	testAncestorNewFile(t, "yarn-berry")
+}
+
+// A root lockfile is an input of every command, including a Go test that
+// never opens it. npm, pnpm, and Yarn each have their own filename.
+func TestStraceJSLockfileChangeRerunsUnrelatedCommand(t *testing.T) {
+	requireStrace(t)
+	for _, name := range []string{"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "package.json"} {
+		t.Run(name, func(t *testing.T) {
+			root := copyFixture(t, "go")
+			path := filepath.Join(root, name)
+			if err := os.WriteFile(path, []byte("lock v1\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(root, "skiptrace.json")
+			ctx := context.Background()
+			rec, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, it := range rec.Items {
+				if !it.Recorded {
+					t.Fatalf("record not stored for %s", it.Name)
+				}
+			}
+			if err := os.WriteFile(path, []byte("lock v2\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			res, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "run"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, it := range res.Items {
+				if it.Skipped {
+					t.Fatalf("%s skipped after %s changed", it.Name, name)
+				}
+			}
+		})
+	}
+}
+
+func TestStraceNodeLockfileChangeRerunsEveryCommand(t *testing.T) {
+	requireJSFixtureTools(t)
+	for _, name := range []string{"package-lock.json", "pnpm-lock.yaml", "yarn.lock"} {
+		t.Run(name, func(t *testing.T) {
+			root := copyFixture(t, "node")
+			cfg := filepath.Join(root, "skiptrace.json")
+			ctx := context.Background()
+			rec, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "record"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, it := range rec.Items {
+				if !it.Recorded {
+					t.Fatalf("record not stored for %s (%s)", it.Name, it.Reason)
+				}
+			}
+			path := filepath.Join(root, name)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(b, '\n'), 0644); err != nil {
+				t.Fatal(err)
+			}
+			res, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: root, Observer: "strace", Mode: "run"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Items) < 2 {
+				t.Fatalf("expected every package-manager command, got %d", len(res.Items))
+			}
+			for _, it := range res.Items {
+				if it.Skipped {
+					t.Fatalf("%s skipped after %s changed", it.Name, name)
+				}
+			}
+		})
+	}
+}
 
 func TestIncompleteObserverAfterRecordNoSkipNoStore(t *testing.T) {
 	requireStrace(t)
