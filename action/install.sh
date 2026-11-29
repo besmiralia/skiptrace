@@ -31,7 +31,7 @@ else
     tag=$(curl -fsSL "${curl_auth[@]}" \
       -H "Accept: application/vnd.github+json" \
       "https://api.github.com/repos/${repo}/releases/latest" \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
+      | jq -r .tag_name)
   else
     tag=$version
     [[ "$tag" == v* ]] || tag="v${tag}"

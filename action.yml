@@ -106,7 +106,7 @@ runs:
         REPO: ${{ inputs.repo }}
         CONFIG: ${{ inputs.config }}
       run: |
-        path=$(python3 "${{ github.action_path }}/action/store-path.py" "$REPO" "$CONFIG")
+        path=$(bash "${{ github.action_path }}/action/store-path.sh" "$REPO" "$CONFIG")
         echo "path=$path" >> "$GITHUB_OUTPUT"
 
     - name: Restore skiptrace store

@@ -2,7 +2,7 @@ name: action
 
 on:
   push:
-    branches: [main, 'implement/**']
+    branches: [main]
   pull_request:
 
 permissions:

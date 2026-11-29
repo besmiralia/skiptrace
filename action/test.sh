@@ -4,7 +4,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 select="$root/action/select-command.sh"
-store="$root/action/store-path.py"
+store="$root/action/store-path.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -29,18 +29,18 @@ if SKIPTRACE_COMMAND=nope bash "$select" 2>"$tmp/err"; then
 fi
 
 printf '%s\n' '{"version":1,"tests":"tests.json","store":{"path":".skiptrace/store"}}' > "$tmp/skiptrace.json"
-got=$(python3 "$store" "$tmp" "$tmp/skiptrace.json")
+got=$(bash "$store" "$tmp" "$tmp/skiptrace.json")
 [[ "$got" == "$tmp/.skiptrace/store" ]] || { echo "store relative: $got"; exit 1; }
 
 printf '%s\n' '{"version":1,"tests":"tests.json","store":{"path":"/var/skiptrace"}}' > "$tmp/abs.json"
-got=$(python3 "$store" "$tmp" "$tmp/abs.json")
+got=$(bash "$store" "$tmp" "$tmp/abs.json")
 [[ "$got" == "/var/skiptrace" ]] || { echo "store absolute: $got"; exit 1; }
 
-got=$(python3 "$store" "$tmp")
+got=$(bash "$store" "$tmp")
 [[ "$got" == "$tmp/.skiptrace/store" ]] || { echo "store search: $got"; exit 1; }
 
 mkdir -p "$tmp/empty"
-got=$(python3 "$store" "$tmp/empty")
+got=$(bash "$store" "$tmp/empty")
 [[ "$got" == "$tmp/empty/.skiptrace/store" ]] || { echo "store default: $got"; exit 1; }
 
 echo "action helpers ok"
