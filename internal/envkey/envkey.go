@@ -16,9 +16,10 @@ import (
 var builtinDenylist = map[string]bool{
 	"GITHUB_RUN_ID": true, "GITHUB_RUN_NUMBER": true, "GITHUB_RUN_ATTEMPT": true,
 	"GITHUB_JOB": true, "GITHUB_SHA": true, "GITHUB_REF": true, "GITHUB_REF_NAME": true,
-	"GITHUB_REF_TYPE": true, "GITHUB_HEAD_REF": true, "GITHUB_BASE_REF": true,
+	"GITHUB_REF_PROTECTED": true, "GITHUB_REF_TYPE": true, "GITHUB_HEAD_REF": true, "GITHUB_BASE_REF": true,
 	"GITHUB_EVENT_NAME": true, "GITHUB_EVENT_PATH": true, "GITHUB_OUTPUT": true,
 	"GITHUB_ENV": true, "GITHUB_PATH": true, "GITHUB_STEP_SUMMARY": true, "GITHUB_STATE": true,
+	"GITHUB_ARTIFACTS": true, "GITHUB_ARTIFACTS_LIST": true,
 	"GITHUB_TOKEN": true, "GITHUB_ACTION": true, "GITHUB_ACTION_REF": true,
 	"GITHUB_ACTION_REPOSITORY": true, "GITHUB_ACTION_PATH": true, "GITHUB_ACTOR": true,
 	"GITHUB_ACTOR_ID": true, "GITHUB_TRIGGERING_ACTOR": true, "GITHUB_WORKFLOW": true,
@@ -34,7 +35,9 @@ func envExcluded(name string, extra []string) bool {
 	if builtinDenylist[name] {
 		return true
 	}
-	if strings.HasPrefix(name, "SKIPTRACE_") {
+	// ACTIONS_* and RUNNER_* change every job (runner name, tracking id, cache token).
+	// SKIPTRACE_* is this tool's own wiring.
+	if strings.HasPrefix(name, "ACTIONS_") || strings.HasPrefix(name, "RUNNER_") || strings.HasPrefix(name, "SKIPTRACE_") {
 		return true
 	}
 	for _, p := range extra {

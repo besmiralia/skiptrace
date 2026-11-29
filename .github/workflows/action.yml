@@ -1,0 +1,37 @@
+name: action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  helpers:
+    name: action helpers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: helper tests
+        run: bash action/test.sh
+
+  fixture:
+    name: action on the Go fixture
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+      - name: Record the Go fixture
+        uses: ./
+        with:
+          command: record
+          version: v1.0.1
+          repo: ${{ github.workspace }}/testdata/fixtures/go
+          config: ${{ github.workspace }}/testdata/fixtures/go/skiptrace.json
+          cache: "false"
