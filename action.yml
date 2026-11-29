@@ -121,7 +121,7 @@ runs:
 
     - name: Restore skiptrace store
       if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ steps.store.outputs.path }}
         key: ${{ steps.cache-key.outputs.primary }}
@@ -174,7 +174,7 @@ runs:
 
     - name: Save skiptrace store
       if: steps.cache-save.outputs.save == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ steps.store.outputs.path }}
         key: ${{ steps.cache-key.outputs.primary }}

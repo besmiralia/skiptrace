@@ -1001,7 +1001,7 @@ jobs:
         run: skiptrace doctor || true
 
       - name: Restore skiptrace store
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .skiptrace/store
           key: skiptrace-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.run_id }}
@@ -1024,7 +1024,7 @@ jobs:
 
       - name: Save skiptrace store
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .skiptrace/store
           key: skiptrace-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.run_id }}
