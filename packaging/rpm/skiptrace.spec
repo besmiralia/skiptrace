@@ -3,7 +3,7 @@ Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Test impact analysis observer helper
 
-License:        Apache-2.0
+License:        MIT
 URL:            https://github.com/besmiralia/skiptrace
 
 %description
