@@ -15,6 +15,10 @@ import (
 
 const version = "v1.0.0"
 
+// observerFlagUsage is the production help line. "fake" is test-only
+// (-tags skiptrace_fake) and must not be advertised here.
+const observerFlagUsage = "observer kind (auto, strace, fanotify-helper)"
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -54,7 +58,7 @@ func parseRunFlags(args []string) runOpts {
 	fs := flag.NewFlagSet("cmd", flag.ExitOnError)
 	var o runOpts
 	fs.StringVar(&o.configPath, "config", "", "path to skiptrace.json")
-	fs.StringVar(&o.observer, "observer", "", "observer kind (auto, strace, fanotify-helper, fake)")
+	fs.StringVar(&o.observer, "observer", "", observerFlagUsage)
 	fs.StringVar(&o.repo, "repo", "", "repository root")
 	fs.StringVar(&o.overheadBudget, "overhead-budget", "", "hard cap on preparation time (overrides overhead.max_prepare)")
 	fs.BoolVar(&o.noOverheadBudget, "no-overhead-budget", false, "disable preparation time cap")

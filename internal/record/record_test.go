@@ -3,6 +3,7 @@ package record_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,43 @@ func TestAncestorDirectoryNewFileInvalidates(t *testing.T) {
 	}
 	if m == nil {
 		t.Fatal("expected mismatch after new file in ancestor directory")
+	}
+}
+
+func TestSiblingPrefixNotAnInput(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	other := filepath.Join(dir, "repo-other")
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(repo, "a.go")
+	sibling := filepath.Join(other, "b.go")
+	if err := os.WriteFile(inside, []byte("a"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sibling, []byte("b"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	b := record.NewBuilder(repo, cfg)
+	b.Observer = "strace"
+	b.AddEvents(
+		model.Event{Kind: "open", Path: inside},
+		model.Event{Kind: "open", Path: sibling},
+	)
+	cmd := model.Command{Name: "t", Argv: []string{"true"}, Cwd: "."}
+	rec, err := b.Build(cmd, map[string]string{}, 0, time.Millisecond, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range rec.Inputs {
+		if strings.Contains(in.Path, "repo-other") || strings.Contains(in.Path, "..") {
+			t.Fatalf("sibling stored in complete record: %+v", in)
+		}
 	}
 }
 

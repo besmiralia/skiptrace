@@ -103,15 +103,13 @@ func (s *Strace) Run(ctx context.Context, cmd []string, dir string, env []string
 			exitCode = 1
 		}
 	}
-	complete := true
+	complete := parser.observationComplete()
 	var incomplete []string
 	if parser.unparsed > 0 {
-		complete = false
 		incomplete = append(incomplete, "unparsed_trace_line")
 	}
 	incomplete = append(incomplete, parser.incomplete...)
 	if !parser.gotFile {
-		complete = false
 		incomplete = append(incomplete, "empty_trace")
 	}
 	if ctx.Err() != nil {

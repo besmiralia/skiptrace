@@ -4,11 +4,8 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 )
 
 func observeAndRunPlatform(argv []string, repo string) (childStdout, childStderr []byte, eventLines []string, exitCode int) {
@@ -41,22 +38,9 @@ func observeAndRunPlatform(argv []string, repo string) (childStdout, childStderr
 }
 
 func emitIncompleteRun(argv []string) (stdout, stderr []byte, events []string, code int) {
-	stdoutR, stdoutW, _ := os.Pipe()
-	stderrR, stderrW, _ := os.Pipe()
-	c := exec.Command(argv[0], argv[1:]...)
-	c.Stdout = stdoutW
-	c.Stderr = stderrW
-	err := c.Run()
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	out, _ := io.ReadAll(stdoutR)
-	errb, _ := io.ReadAll(stderrR)
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else {
-			code = 1
-		}
+	out, errb, code, err := runChildPipes(argv)
+	if err != nil && code == 0 {
+		code = 1
 	}
 	return out, errb, []string{stEvent("incomplete forced")}, code
 }
@@ -67,7 +51,7 @@ func fanotifyRun(argv []string, repo string) ([]string, int, bool) {
 	absRepo, _ := filepath.Abs(repo)
 	for _, e := range fr.Events {
 		p := e.Path
-		if strings.HasPrefix(p, absRepo) {
+		if pathWithinRepo(p, absRepo) {
 			if rel, err := filepath.Rel(absRepo, p); err == nil {
 				p = rel
 			}

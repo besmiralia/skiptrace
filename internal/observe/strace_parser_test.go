@@ -21,9 +21,56 @@ func TestStraceParserOpenatDirFD(t *testing.T) {
 
 func TestStraceParserUnknownDirFDIncomplete(t *testing.T) {
 	p := newStraceParser("/work/repo")
+	// A resolved open keeps gotFile true. The old parser dropped the unknown
+	// relative openat without unparsed or incomplete, so observationComplete stayed true.
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/b.go", O_RDONLY) = 3`)
 	ev := p.handleLine(`1001 openat(99, "a.go", O_RDONLY) = 4`)
-	if len(ev) != 0 && p.unparsed == 0 {
-		t.Fatal("unknown dirfd should unparsed or empty")
+	if len(ev) != 0 {
+		t.Fatalf("unknown dirfd emitted %+v", ev)
+	}
+	if p.unparsed == 0 && len(p.incomplete) == 0 {
+		t.Fatal("unknown relative dirfd left the trace complete")
+	}
+	if p.observationComplete() {
+		t.Fatal("unresolved relative openat must not be stored")
+	}
+}
+
+func TestStraceParserDirFDIsPerPID(t *testing.T) {
+	p := newStraceParser("/work/repo")
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/pkg", O_RDONLY|O_DIRECTORY) = 3`)
+	ev := p.handleLine(`2002 openat(3, "a.go", O_RDONLY) = 4`)
+	if len(ev) != 0 {
+		t.Fatalf("cross-pid dirfd resolved to %q", ev[0].Path)
+	}
+	if p.observationComplete() {
+		t.Fatal("another process's dirfd must not resolve a relative path")
+	}
+}
+
+func TestStraceParserResumedOpenatUsesPendingDirFD(t *testing.T) {
+	p := newStraceParser("/work/repo")
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/pkg", O_RDONLY|O_DIRECTORY) = 3`)
+	p.handleLine(`1001 openat(3, "a.go", O_RDONLY) <unfinished ...>`)
+	ev := p.handleLine(`1001 <... openat resumed> "a.go", O_RDONLY) = 4`)
+	if len(ev) != 1 {
+		t.Fatalf("events=%d unparsed=%d incomplete=%v", len(ev), p.unparsed, p.incomplete)
+	}
+	want := "/work/repo/pkg/a.go"
+	if ev[0].Path != want {
+		t.Fatalf("path %q want %q (resumed openat must not assume AT_FDCWD)", ev[0].Path, want)
+	}
+}
+
+func TestStraceParserResumedRelativeWithoutDirFDIncomplete(t *testing.T) {
+	p := newStraceParser("/work/repo")
+	p.handleLine(`1001 openat(AT_FDCWD, "/work/repo/b.go", O_RDONLY) = 3`)
+	ev := p.handleLine(`1001 <... openat resumed> "a.go", O_RDONLY) = 4`)
+	if len(ev) != 0 {
+		t.Fatalf("resumed relative openat without dirfd emitted %+v", ev)
+	}
+	if p.observationComplete() {
+		t.Fatal("resumed relative openat without a dirfd must not be stored")
 	}
 }
 

@@ -74,3 +74,5 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 }
 
 func (f *FakeObserver) Close() error { return nil }
+
+func newFakeObserver() Observer { return NewFake() }

@@ -1,6 +1,6 @@
 # skiptrace: technical specification (v1)
 
-Status: v1 implementation on branch `implement/v1-core`. Target repository: `github.com/besmiralia/skiptrace` (private).
+Status: v1, merged on `main`. Target repository: `github.com/besmiralia/skiptrace` (private).
 Owner: Besmir Alia. Date: 2026-11-28.
 
 skiptrace is a self-hosted test impact analysis (TIA) tool. It runs each test command under a file-access observer, stores the files the command read with their content hashes, and on later runs skips a command when every recorded input is unchanged. It ships as one Go binary plus one small privileged helper. It talks to no external service.
@@ -40,7 +40,7 @@ Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget de
 
 Sections 1.5, 3.15, 4.5.1, and 5.2 cover the overhead budget, branch switching, `always_run` / `always_skip`, and adoption.
 
-Appendix A gives the v1 implementation order. Appendix B lists sources. Appendix C lists facts this spec did not verify and the assumptions it makes.
+Appendix A restates the closed v1 scope. Appendix B lists sources. Appendix C lists facts this spec did not verify and the assumptions it makes.
 
 ## Invariant: when in doubt, run
 
@@ -87,9 +87,9 @@ The command-list format is skiptrace's own.
                                                | one of:
            +-----------------------------------+---------------------------------+
            |                                   |                                 |
-  skiptrace-observer (fanotify)        strace -f --seccomp-bpf         libskiptrace_preload.so
-  helper with CAP_SYS_ADMIN, or        (no capability)                 (no capability)
-  unprivileged inode-mark mode
+  skiptrace-observer (fanotify)        strace -f --seccomp-bpf
+  helper, cap_sys_admin+ep,            (no capability)
+  inode marks on the repo tree
 ```
 
 | Component | Package | Role |
@@ -98,30 +98,30 @@ The command-list format is skiptrace's own.
 | Config | `internal/config` | Loads the config (section 4.5), validates it, computes the config digest. |
 | Planner | `internal/plan` | For each command, finds a matching passing record or decides to run. Produces a plan with one reason per command. |
 | Runner | `internal/runner` | Starts commands under an observer, in a new process group, with skiptrace as child subreaper. Kills leftover processes. Captures exit status, duration, and logs. |
-| Observer | `internal/observe/...` | Backends that emit `Event` values: `fanotify`, `strace`, `preload`. |
+| Observer | `internal/observe/...` | v1 backends: `fanotify-helper` and `strace`. |
 | Recorder | `internal/record` | Turns events into a `Record`: classifies paths, applies the conservative rules in section 3.6, hashes inputs, decides completeness. |
 | Hasher | `internal/hash` | SHA-256 content hashing, directory listing hashes, and a local stat cache. |
 | Store | `internal/store` | Immutable, content-addressed record files. Backends: local directory and plain HTTP (`GET` and `PUT`, works with an Artifactory generic repository). |
 | Language support | `internal/lang/{golang,python,java}` | Command expansion, toolchain fingerprints, always-inputs, and language rules such as the `.pyc` mapping. |
 | Doctor | `internal/doctor` | Probes the kernel, capabilities, sysctls, seccomp, and LSMs. Reports which observers work. |
-| Helper | `cmd/skiptrace-observer` | The only privileged part. Runs fanotify with mount marks and streams attributed events to the parent over a pipe. |
+| Helper | `cmd/skiptrace-observer` | The only privileged part. Inode-marks the repository tree (`FAN_MARK_ADD`, including `FAN_EVENT_ON_CHILD` on directories) and streams attributed events to the parent. Not `FAN_MARK_MOUNT`. |
 
 ### 1.3 Lifecycle of one `skiptrace run`
 
 1. Load config (section 4.5). Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds `skiptrace.json` or `.skiptrace/`.
 2. Start the overhead clock (section 1.5). Do not probe the observer yet.
 3. Open the store (section 3.15). Merge any `--store-import` directories.
-4. Resolve the command list. If config `commands` is empty or there is no config, expand in memory for the languages present (section 5.2). Do not write a config file.
+4. Resolve the command list from the explicit tests file named by config `tests` (typically `tests.json`). v1 does not expand commands and does not inject flags into argv.
 5. Apply `always_run` and `always_skip` (section 4.5.1).
 6. Plan, under the budget. For each command that might still skip, compute the command key (section 3.3) and look up candidate records. Evaluate each candidate's inputs against the current tree, rehashing only paths whose stat-cache entry is stale or that `git` reports as changed since the last plan snapshot (section 3.15.2). Mark the command `skip` or `run` with a reason. Stop hashing a command's remaining inputs once it is `run`.
 7. If the budget is exceeded, every remaining command runs, and commands already marked `skip` run too (reason `overhead_budget`). A budget miss never produces a skip.
-8. If at least one command must run, select the observer: the `--observer` flag, else config, else `auto` (section 2.6). Then run every `run` command under it, within the `--jobs` limit. The unprivileged fanotify mode forces `--jobs 1` (section 2.3.5).
+8. If at least one command must run, select the observer: the `--observer` flag, else config, else `auto` (section 2.6). `auto` is the helper, else strace, else the command runs and nothing is stored. Then run every `run` command under it.
 9. For each finished command, build a record. Write it only if the observation is complete and the store is writable. `always_skip` commands write no record.
 10. Write the report (text, JSON, or JUnit), including prepare time, budget, and saved time. Exit with the code from section 4.4.
 
 ### 1.4 Non-goals for v1
 
-- Selecting single tests inside a command. Split commands instead (`skiptrace expand`).
+- Selecting single tests inside a command. Split the command in the tests file. There is no `skiptrace expand`.
 - Entity-level dependencies. Section 6.4 specifies them as later work.
 - macOS and Windows.
 - Remote execution, sharding across machines, or a server process.
@@ -180,16 +180,16 @@ An observer must report, for the whole process tree of a command:
 - Every directory listed (`getdents64`).
 - Every file created, written, renamed, or deleted.
 - Every program executed.
-- Network connections. Only strace and preload see these.
+- Network connections. In v1 only strace can see these. fanotify cannot. There is no preload observer.
 - Lookups of paths that do not exist (negative lookups), and `stat`-only checks.
 
 It must also tell skiptrace when its view is incomplete: a lost event, an untraceable process, an unsupported syscall.
 
 ### 2.2 Options compared
 
-Kernel versions come from the man pages listed in appendix B unless marked otherwise.
+Kernel versions come from the man pages listed in appendix B unless marked otherwise. v1 ships only the privileged helper and strace. The other columns are not v1 observers.
 
-| Property | fanotify, privileged helper | fanotify, unprivileged | strace (ptrace) | `LD_PRELOAD` shim | eBPF (not chosen) | seccomp user notification (not chosen for v1) |
+| Property | fanotify, privileged helper | fanotify, unprivileged (not v1) | strace (ptrace) | `LD_PRELOAD` (not v1) | eBPF (not chosen) | seccomp user notification (not chosen for v1) |
 |---|---|---|---|---|---|---|
 | Kernel | Mount marks: any fanotify kernel (2.6.37+). `FAN_MARK_FILESYSTEM`: 4.20. `FAN_OPEN_EXEC`: 5.0. `FAN_REPORT_PIDFD`: 5.15 and 5.10.220. | 5.13, and 5.10.220. `FAN_REPORT_DFID_NAME` needs 5.9. | Any. `PTRACE_O_TRACESECCOMP`: 3.5. Correct seccomp re-check after the tracer: 4.8. | Any. | `CAP_BPF` and `CAP_PERFMON`: 5.8. BPF LSM: 5.7 (unverified). | 5.0. `SECCOMP_USER_NOTIF_FLAG_CONTINUE`: 5.5. |
 | Privilege | `CAP_SYS_ADMIN` for `FAN_MARK_MOUNT`, `FAN_MARK_FILESYSTEM`, `FAN_UNLIMITED_QUEUE`, and the event PID. | None. | None to trace your own child, if Yama allows it. | None. | `CAP_BPF` plus `CAP_PERFMON`, or `CAP_SYS_ADMIN`. | None. Needs `no_new_privs`. |
@@ -220,10 +220,11 @@ Two smaller limits:
 
 #### 2.3.1 fanotify modes
 
+v1 has one fanotify mode. `fanotify-user` is not a v1 observer and is not a skip path (section 10).
+
 | Mode | Config name | When used |
 |---|---|---|
-| Privileged helper | `fanotify-helper` | `skiptrace-observer` is installed with `cap_sys_admin+ep` and the kernel has fanotify. Recommended for CI. |
-| Unprivileged inode marks | `fanotify-user` | No helper, kernel 5.13+ (or 5.10.220+), and seccomp does not block `fanotify_init`. For developer laptops and VMs. |
+| Privileged helper | `fanotify-helper` | `skiptrace-observer` is installed with `cap_sys_admin+ep` and the kernel has fanotify. |
 
 #### 2.3.2 Privileged helper (`skiptrace-observer`)
 
@@ -234,25 +235,24 @@ Installation: `/usr/libexec/skiptrace/skiptrace-observer`, owner `root:skiptrace
 The helper makes these calls:
 
 ```
-fd = fanotify_init(FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK | FAN_UNLIMITED_QUEUE
-                   [| FAN_REPORT_PIDFD   if kernel >= 5.15 or 5.10.220],
+fd = fanotify_init(FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK | FAN_UNLIMITED_QUEUE,
                    O_RDONLY | O_LARGEFILE | O_CLOEXEC)
-for each mount M in the watch set:
-    fanotify_mark(fd, FAN_MARK_ADD | FAN_MARK_MOUNT,
-                  FAN_OPEN | FAN_ACCESS | FAN_CLOSE_WRITE | FAN_MODIFY | FAN_ONDIR
-                  [| FAN_OPEN_EXEC      if kernel >= 5.0],
-                  AT_FDCWD, M)
+for each existing path P under the repository (inode mark, not FAN_MARK_MOUNT):
+    mask = FAN_OPEN | FAN_ACCESS | FAN_OPEN_EXEC | FAN_ONDIR
+    if P is a directory:
+        mask |= FAN_EVENT_ON_CHILD
+    fanotify_mark(fd, FAN_MARK_ADD, mask, AT_FDCWD, P)
 ```
 
 Notes on these calls:
 
 - The helper uses file-descriptor mode, not FID mode. Each event carries an open file descriptor. The helper calls `readlink("/proc/self/fd/N")` to get the path, then closes the descriptor. It never reads file contents. This avoids `open_by_handle_at`, so the helper does not need `CAP_DAC_READ_SEARCH`.
 - The kernel does not check whether the listener may read the file before it passes the descriptor (fanotify(7), BUGS). This is why the helper never reads through the descriptor and never passes it on.
-- `FAN_MARK_MOUNT` cannot carry directory-entry events (`FAN_CREATE`, `FAN_DELETE`, `FAN_MOVE`). The recorder detects creates, deletes, and renames with end-of-run stat checks (rule R9), not with events.
-- `FAN_MARK_FILESYSTEM` (4.20+) replaces `FAN_MARK_MOUNT` only when `observer.fanotify.mark` is `"filesystem"`. It catches access through bind mounts, and also every other access on that filesystem. Default: `"mount"`. See Q6.
-- Without `FAN_UNLIMITED_QUEUE`, the queue limit is `/proc/sys/fs/fanotify/max_queued_events`. Before 5.13 the limit was a fixed 16384 events.
+- Marks are inode marks on the repository tree. `FAN_MARK_MOUNT` and `FAN_MARK_FILESYSTEM` are not v1 (section 10).
+- `FAN_EVENT_ON_CHILD` is set on every directory mark. Without it, a file created after the walk can be opened and never appear in the event stream while the run still looks complete. The flag covers immediate children of directories that were marked. A path outside the repository, including a sibling such as `/repo-other` when the root is `/repo`, is not a repository event.
+- Without `FAN_UNLIMITED_QUEUE`, the queue limit is `/proc/sys/fs/fanotify/max_queued_events`. Before 5.13 the limit was a fixed 16384 events. If `fanotify_init` with `FAN_UNLIMITED_QUEUE` fails, the helper retries without that flag. If init or mark fails, the child still runs and the observation is incomplete.
 
-The watch set is the set of mounts that hold the repository root and each configured zone root (section 3.4), excluding ephemeral mounts (`/proc`, `/sys`, `/dev`, `/run`, `tmpfs` at `/tmp`). The helper finds them by parsing `/proc/self/mountinfo` and matching the longest mount-point prefix.
+The watch set is the repository tree that exists when the command starts. The helper does not mark the whole mount.
 
 Security controls in the helper:
 
@@ -313,33 +313,9 @@ End of command: after the command's process tree has exited and been reaped, the
 
 A path from `readlink` that ends in ` (deleted)` is recorded as deleted during the run (rule R9).
 
-#### 2.3.5 Unprivileged mode (`fanotify-user`)
+#### 2.3.5 Unprivileged fanotify
 
-Since 5.13 (and 5.10.220), `fanotify_init` works without `CAP_SYS_ADMIN`, with these limits from `fanotify_init(2)`:
-
-- FID reporting is required (`FAN_REPORT_FID`, or `FAN_REPORT_DFID_NAME`).
-- Only inode marks. No `FAN_MARK_MOUNT` or `FAN_MARK_FILESYSTEM`.
-- No `FAN_UNLIMITED_QUEUE`, `FAN_UNLIMITED_MARKS`, or permission classes.
-- Events carry no PID unless the listener itself caused the event.
-
-skiptrace uses it this way:
-
-```
-fd = fanotify_init(FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK | FAN_REPORT_DFID_NAME, O_RDONLY)
-for each directory D in the repository zone (walk, minus ignore globs) and each extra watched dir:
-    fanotify_mark(fd, FAN_MARK_ADD,
-                  FAN_OPEN | FAN_ACCESS | FAN_CLOSE_WRITE | FAN_MODIFY | FAN_ONDIR | FAN_EVENT_ON_CHILD
-                  | FAN_CREATE | FAN_DELETE | FAN_MOVED_FROM | FAN_MOVED_TO,
-                  AT_FDCWD, D)
-    handleIndex[name_to_handle_at(D)] = D
-```
-
-- Each event carries a parent-directory file handle and a name. skiptrace maps the handle to a path through `handleIndex`, built with `name_to_handle_at`, which needs no capability. skiptrace never calls `open_by_handle_at`, so it does not need `CAP_DAC_READ_SEARCH`.
-- `FAN_EVENT_ON_CHILD` covers only immediate children, which is why every directory gets its own mark.
-- An event whose directory handle is not in the index (a directory created during the run) makes the record incomplete, unless the directory matches `outputs` globs. skiptrace adds marks for new directories on `FAN_CREATE` with `FAN_ONDIR`, but fanotify(7) calls this racy, so a new directory never counts as fully observed.
-- Events carry no PID, so skiptrace cannot tell the command apart from other processes that touch those directories. It forces `--jobs 1` and attributes every event to the running command. The listener's own events carry its PID and are dropped.
-- Marks are capped by `/proc/sys/fs/fanotify/max_user_marks` (8192 per group before 5.13, configurable since). `skiptrace doctor` compares the directory count with the cap. If the repository needs more marks than allowed, this mode is unavailable.
-- Files outside marked directories (toolchains, `site-packages`, `~/.m2`, `GOMODCACHE`) are not observed. skiptrace covers them with zone fingerprints (section 3.4).
+Not in v1. Section 10 closes it. There is no `fanotify-user` observer, no FID/handle index, and no unprivileged skip path. If the privileged helper cannot mark the tree, the command runs and the observation is not stored.
 
 ### 2.4 Fallback 1: strace
 
@@ -369,40 +345,21 @@ Requirements:
 
 The parser tracks the current directory per PID and resolves `dirfd`-relative paths from `--decode-fds=path` output. An unparseable line makes the record incomplete.
 
-### 2.5 Fallback 2: `LD_PRELOAD` shim
+### 2.5 `LD_PRELOAD`
 
-The shim is a small C shared library, `libskiptrace_preload.so`, built in the release pipeline for `linux/amd64` and `linux/arm64`. It is embedded in the `skiptrace` binary with `go:embed` and written to `$XDG_RUNTIME_DIR/skiptrace/<version>/` (mode `0500`) at first use. skiptrace checks its SHA-256 against the embedded value before every use.
-
-It interposes these libc functions and writes one record per call to the descriptor named in `SKIPTRACE_PRELOAD_FD`:
-
-- `open`, `open64`, `openat`, `openat64`, `__open_2`, `__openat_2`, `creat`, `fopen`, `fopen64`, `freopen`
-- `stat`, `lstat`, `fstatat`, `statx`, `__xstat`, `__lxstat`, `__fxstatat` (pre-2.33 glibc names), `access`, `faccessat`
-- `readlink`, `readlinkat`, `opendir`, `fdopendir`, `scandir`
-- `execve`, `execv`, `execvp`, `execvpe`, `posix_spawn`, `posix_spawnp`
-- `dlopen`, `dlmopen`. After the call, the shim records the loaded path with `dlinfo(RTLD_DI_LINKMAP)`, because `ld.so` opens libraries with internal calls the shim cannot see.
-- `rename`, `renameat`, `unlink`, `unlinkat`, `mkdir`, `rmdir`
-- `connect`, `bind`
-- `syscall`. Any file-related syscall number makes the record incomplete.
-
-At load time, the shim records every mapped object from `dl_iterate_phdr`.
-
-Hard limits, and the rule that keeps them safe:
-
-- Go programs and any statically linked program bypass libc. The shim's `execve` wrapper reads the target ELF header. If the binary has no `PT_INTERP` segment (static) or has a `.note.go.buildid` note, the shim reports `untraceable_exec` and the record becomes incomplete. The Go toolchain therefore never gets a reusable record under this observer. Python and Java are the target.
-- The dynamic loader ignores `LD_PRELOAD` for set-user-ID and file-capability binaries (secure execution). The `execve` wrapper checks the target's mode bits and `security.capability` xattr, and reports `untraceable_exec`.
-- A program that drops `LD_PRELOAD` from its children's environment would lose coverage. The `execve` and `posix_spawn` wrappers put `LD_PRELOAD` and `SKIPTRACE_PRELOAD_FD` back.
+Not in v1. Section 10 closes it. There is no preload shim, no embedded library, and no `LD_PRELOAD` skip path.
 
 ### 2.6 Observer selection
 
 `--observer auto` (the default) picks the first observer whose probe passes:
 
-1. `fanotify-helper`: the helper is installed and executable by the user, and `skiptrace-observer --probe` succeeds (init plus a test mark on the repository mount).
-2. `fanotify-user`: `fanotify_init` with `FAN_REPORT_DFID_NAME` succeeds without privilege, and the directory count fits `max_user_marks`.
-3. `strace`: `strace` is in `PATH` (or `observer.strace.path`), and a probe trace of `/bin/true` with `--seccomp-bpf` succeeds.
-4. `preload`: only if `observer.allow_preload` is `true` (default `false`), because it cannot observe Go.
-5. `none`: no observer. Every command runs and no record is written.
+1. `fanotify-helper`: the helper is installed and `skiptrace-observer --probe` succeeds (init plus an inode mark on the repository).
+2. `strace`: `strace` is in `PATH` (or `observer.strace_path`), and a probe trace of `/bin/true` with `--seccomp-bpf` succeeds.
+3. Otherwise every command runs and no record is written.
 
-`--require-observer` turns step 5 into an error (exit code 3).
+`fanotify-user` and `LD_PRELOAD` are not choices. `fake` exists only in tests built with `-tags skiptrace_fake`; production `Select("fake")` is an incomplete observer and the CLI help does not list it.
+
+There is no `--require-observer` flag in v1. `skiptrace doctor` exits 3 when no observer works.
 
 ### 2.7 Options not chosen
 
@@ -461,7 +418,7 @@ The recorder cleans every observed absolute path (`filepath.Clean`) and resolves
 | `ephemeral` | `/proc`, `/sys`, `/dev` (except the device rule in 3.2), `/run`, `/tmp`, `$TMPDIR`, `/var/tmp`, `$XDG_RUNTIME_DIR` | not stored | Ignored. |
 | `buildcache` | `GOCACHE`, `~/.gradle/caches/build-cache-*`, `**/__pycache__/**` (see R5) | not stored | Ignored. The toolchain keys these caches by inputs it also reads. |
 | `repo` | repository root | `repo:<relative path>` | Content hashed. Shadow rule R3 applies. |
-| `deps` | `GOMODCACHE`, `~/.m2/repository`, `~/.gradle/caches/modules-2`, the active Python's `site-packages` and `dist-packages` | `deps:<root id>/<relative path>` | Content hashed under `fanotify-helper` and `strace`. Under `fanotify-user`, covered by the deps fingerprint. |
+| `deps` | `GOMODCACHE`, `~/.m2/repository`, `~/.gradle/caches/modules-2`, the active Python's `site-packages` and `dist-packages` | `deps:<root id>/<relative path>` | Content hashed when the helper or strace observes the open. |
 | `toolchain` | `GOROOT`, `JAVA_HOME`, the active Python's `sys.base_prefix` | `tool:<root id>/<relative path>` | Content hashed if observed, plus the toolchain fingerprint, always. |
 | `system` | everything else | `sys:<absolute path>` | Content hashed. |
 
@@ -517,13 +474,13 @@ The recorder applies these rules to turn raw events into inputs. Each rule cover
 | R3 shadow | For every `repo` input, every ancestor directory up to and including the repository root becomes a `dir` input (listing hash), unless the directory matches `shadow.ignore` globs. | Negative lookups and `stat`-only checks on files added to or removed from those directories, such as a new `conftest.py`, `go.work`, `__init__.py`, or `.python-version`. Over-approximates: any new file in such a directory reruns the command. |
 | R4 symlinks | Every record holds one `symlinks` input: the hash of every symlink in the repository zone (path and target), from one walk at run end. | A symlink retargeted to another file. fanotify reports only the final path. |
 | R5 pyc | A read of `D/__pycache__/M.<tag>[.opt-N].pyc` adds `repo:D/M.py` as a `file` input. The `.pyc` itself is zone `buildcache`. | Python opens only the `.pyc` when the source's `stat` data matches, so a source edit with an unchanged `.pyc` would go unseen. |
-| R6 fingerprints | Every record holds the fingerprints for the languages in the command's `lang` list, plus `system`. | Toolchain and dependency changes outside observed paths. Required for `fanotify-user`. |
+| R6 fingerprints | Every record holds the fingerprints for the languages in the command's `lang` list, plus `system`. | Toolchain and dependency changes outside observed paths. |
 | R7 always-inputs | Files that match `inputs.always` (language defaults in section 6) are hashed and added even if not observed. Missing ones get `absent`. | Build files that tools may only `stat`. |
 | R8 explicit inputs | Paths and globs in the command's `inputs` list are added. A glob adds a listing of the matched set plus each file's content. | Inputs no observer sees: a schema loaded through a service, an image digest file. |
 | R9 writes | After the command exits, the recorder `lstat`s every observed input. If its `ctime` is at or after the command start, or `readlink` reported ` (deleted)`, or a `close_write` or `modify` event arrived for it: drop it if it matches `outputs`; drop it as an output if the command created it (it was absent at start per the stat cache, or its first event was a write); otherwise the record is incomplete (`read_write_input`). | The content hashed at run end may differ from the content the command read. |
 | R10 external change | If a `repo` input changed during the run and no write event from the command explains it, the record is incomplete (`concurrent_modification`). | Another process editing the tree mid-run. |
-| R11 network | Under strace and preload, a `connect` to a non-loopback address, or to a Unix socket outside the command's own temporary files, sets `network_used`. Such a record is not stored unless the endpoint matches `network.allow`. fanotify cannot see sockets, so under fanotify a record is stored only if the command declares `"network": "none"` or `"allowed"`, or `network.assume` is `"none"`. Default `network.assume` is `"unknown"`. | Results that depend on external services. See Q4. |
-| R12 incomplete events | Queue overflow, an unknown FID, an unparseable strace line, `untraceable_exec`, `io_uring_setup` seen by strace or preload, `open_by_handle_at`, a mount namespace change (section 7.8), a process that survives the kill grace period, or a missing `flushed` reply: the record is incomplete. | Unknown inputs. |
+| R11 network | Under strace, a `connect` to a non-loopback address, or to a Unix socket outside the command's own temporary files, sets `network_used`. Such a record is not stored unless the endpoint matches `network.allow`. fanotify cannot see sockets. There is no preload observer in v1. | Results that depend on external services. See Q4. |
+| R12 incomplete events | Queue overflow, an unresolved relative path, an unparseable strace line, `io_uring_setup`, or a pid that cannot be attributed: the record is incomplete and is not stored. | Unknown inputs. |
 
 `skiptrace expand` writes `"network": "none"` for generated commands only when `--offline` is passed.
 
@@ -547,7 +504,7 @@ type Record struct {
 }
 
 type ObserverInfo struct {
-	Kind      string `json:"kind"`      // "fanotify-helper", "fanotify-user", "strace", "preload"
+	Kind      string `json:"kind"`      // "fanotify-helper" or "strace"
 	Kernel    string `json:"kernel"`    // uname -r
 	Semantics int    `json:"semantics"` // equals KeyMaterial.ObserverSem
 	Complete  bool   `json:"complete"`  // always true in stored records
@@ -763,7 +720,7 @@ Plans and runs the selected commands, or all commands if none are named. Globs u
 | Flag | Default | Meaning |
 |---|---|---|
 | `--mode MODE` | `select` | `select`: skip unchanged commands. `all`: run everything and record. `verify`: run everything and report every command that would have been skipped but failed (`soundness_violation`). |
-| `--jobs N` | config `jobs`, else `runtime.NumCPU()` | Parallel commands. Forced to 1 under `fanotify-user`. |
+| `--jobs N` | config `jobs`, else `runtime.NumCPU()` | Parallel commands. v1 runs commands one at a time (`jobs` defaults to 1). |
 | `--fail-fast` | false | Start no new commands after the first failure. |
 | `--audit-rate F` | config `audit.rate` (default 0) | Fraction from 0 to 1 of skip-eligible commands to run anyway. A command is audited when the first 8 bytes of `sha256(command_key + salt)`, read as a fraction of 2^64, are below F. A failure in an audited command is a `soundness_violation`. |
 | `--audit-salt S` | `$GITHUB_RUN_ID`, else random | Salt for audit selection. |
@@ -772,25 +729,9 @@ Plans and runs the selected commands, or all commands if none are named. Globs u
 | `--tag KEY=VALUE` | none, repeatable | Free-form tags, stored in the report only. |
 | `--also-always-skip` | false | Run commands that matched `always_skip`. |
 
-#### `skiptrace exec [flags] --name NAME -- COMMAND [ARGS...]`
+#### Not v1 commands
 
-Runs one ad-hoc command with the same plan and record logic, without a config entry. Flags: `--cwd DIR`, `--lang go,python,java`, `--network none|allowed|unknown`, `--input PATH` (repeatable), `--output GLOB` (repeatable), `--timeout DUR`. It fits inside existing CI scripts: `skiptrace exec --name unit/api --lang go -- go test -count=1 ./api/...`. The exit code is the command's exit code when it ran, 0 when skipped, or a skiptrace error code from section 4.4 (2 to 5).
-
-#### `skiptrace plan [NAME_OR_GLOB...]`
-
-Prints the plan without running anything. Exits 0 unless a config or store error occurs.
-
-#### `skiptrace explain NAME`
-
-Shows why a command will run: the newest candidate record, the first mismatching input, its recorded value, and its current value. `--all-inputs` prints every input with its status.
-
-#### `skiptrace trace [--observer NAME] -- COMMAND [ARGS...]`
-
-Runs a command under the observer and prints raw events, classified paths, and the resulting inputs. Writes nothing to the store. Used for debugging and by the fidelity audit.
-
-#### `skiptrace audit fidelity [NAME_OR_GLOB...]`
-
-Runs each command twice: once under the selected observer, once under strace. It prints every `file` or `absent` input that strace found and that the primary observer's record does not cover, after rules R1 to R12. "Covered" means the path is an input, or its parent directory is a `dir` input. Exit 0 if nothing is uncovered, 1 otherwise. Requires strace.
+`exec`, `plan`, `explain`, `trace`, `audit`, `init`, `expand`, and `store` are not v1 commands (section 10). Do not implement them. Commands are listed only in the explicit tests file. skiptrace does not inject `-count=1` or any other flag into argv.
 
 #### `skiptrace doctor`
 
@@ -807,26 +748,13 @@ Prints a capability report and the observer `auto` would choose. Checks:
 
 `--format json` prints a `DoctorReport`. Exit 0 if at least one observer works, 3 if none does.
 
-#### `skiptrace init`
+#### `skiptrace gc`
 
-Writes `skiptrace.json` at the repository root if it does not exist. Detects Go, Python, and Java from `go.mod`, `pyproject.toml` / `pytest.ini` / `setup.cfg` / `setup.py`, and `pom.xml` / `settings.gradle` / `settings.gradle.kts`. The file contains `"version": 1`, empty `always_run` and `always_skip`, and `"languages"` listing what was detected. It does not write `commands` (expansion happens at run time unless `--write` is used later) and does not modify any other file. Exit 0 if written. Exit 1 if `skiptrace.json` already exists. `--force` overwrites only the keys `init` would have written, and still refuses to delete `commands`.
-
-#### `skiptrace expand go|python|java [flags]`
-
-Generates command entries and prints them as JSON. `--write` merges them into the config, replacing earlier generated entries (marked `"generated": "go"` and so on) and leaving hand-written entries alone. Section 6 defines each generator.
-
-#### `skiptrace store ls|show|gc|verify|push|pull|export`
-
-- `ls [NAME] [--flaky]`: command keys, names, and record counts.
-- `show RECORD_ID`: print one record as JSON.
-- `gc [--prune-remote]`: section 3.12.
-- `verify`: parse every record and check IDs and signatures. Exit 1 on any bad record.
-- `push --to URL` and `pull --from URL`: copy records between a local store and an HTTP store (union).
-- `export --out FILE.tar.gz`: write the store as a tarball for CI artifacts.
+Deletes old records in the local store. See section 3.12. This is `skiptrace gc`, not `skiptrace store gc`.
 
 #### `skiptrace version`
 
-Prints the version, commit, build date, Go version, and the SHA-256 of the embedded preload library.
+Prints `skiptrace` and the v1 version string.
 
 ### 4.3 Report format
 
@@ -927,50 +855,31 @@ Search order. The first file that exists is used. If more than one of the in-rep
 ```json
 {
   "version": 1,
-  "jobs": 0,
+  "tests": "tests.json",
   "observer": {
     "kind": "auto",
-    "allow_preload": false,
-    "fanotify": { "helper_path": "/usr/libexec/skiptrace/skiptrace-observer", "mark": "mount" },
-    "strace": { "path": "strace" },
-    "flush_timeout": "5s"
+    "helper_path": "/usr/libexec/skiptrace/skiptrace-observer",
+    "strace_path": "strace"
   },
-  "store": { "url": "", "scope": "repo", "require_signature": false, "trusted_keys": [] },
-  "env": {
-    "mode": "all-minus-denylist",
-    "include": [],
-    "exclude": [],
-    "redact": ["*TOKEN*", "*SECRET*", "*PASSWORD*", "*PASSWD*", "*_KEY", "*CREDENTIAL*"]
-  },
-  "network": { "assume": "unknown", "allow": [] },
-  "ignore": [".git/**", ".skiptrace/**", "**/.idea/**", "**/.vscode/**"],
-  "outputs": ["**/target/**", "**/build/**", "**/.gradle/**", "**/.pytest_cache/**", "**/*.egg-info/**", "**/coverage.out", "**/.coverage", "**/.coverage.*"],
-  "shadow": { "ignore": [] },
-  "inputs": { "always": [] },
-  "lookup": { "max_candidates": 8, "skip_from_observers": [] },
-  "audit": { "rate": 0 },
-  "flaky": { "policy": "always-run", "window": 20, "retry_on_fail": false },
-  "gc": { "keep_per_command": 8, "keep_input_sets": 8, "max_age": "720h" },
-  "hash": { "max_file_size_warn": 268435456 },
+  "store": { "path": ".skiptrace/store" },
+  "ignore": [".git/**", ".skiptrace/**"],
+  "outputs": ["**/target/**", "**/build/**", "**/__pycache__/**"],
   "overhead": { "max_prepare": "5s", "max_ratio": 0.10, "on_exceed": "run-all" },
-  "languages": [],
   "always_run": [],
-  "always_skip": [],
-  "always_skip_in_ci": false,
+  "always_skip": []
+}
+```
+
+`tests.json`:
+
+```json
+{
   "commands": [
     {
       "name": "go/pkg/a",
-      "argv": ["go", "test", "-count=1", "./pkg/a"],
+      "argv": ["go", "test", "./pkg/a"],
       "cwd": ".",
-      "lang": ["go"],
-      "network": "none",
-      "timeout": "10m",
-      "inputs": [],
-      "outputs": [],
-      "env": { "set": {}, "exclude": [] },
-      "always_run": false,
-      "observer": "",
-      "generated": ""
+      "lang": ["go"]
     }
   ]
 }
@@ -978,36 +887,23 @@ Search order. The first file that exists is used. If more than one of the in-rep
 
 Rules:
 
-- `argv` runs directly, without a shell. Use `["bash", "-c", "..."]` for shell features. The shell binary and its startup files then become inputs.
+- `argv` is copied from the tests file and run directly, without a shell and without injected flags. skiptrace does not add `-count=1`.
 - `cwd` is repository-relative.
-- `env.set` adds variables before the command starts. They are part of the key.
-- `jobs: 0` means `runtime.NumCPU()`.
-- `name` must match `^[A-Za-z0-9._/@:+-]{1,200}$` and be unique.
-- Durations use Go `time.ParseDuration` syntax.
-- `network` is `"none"`, `"allowed"`, or `"unknown"` (default `"unknown"`).
-- Glob syntax: `**` matches any number of path segments; other wildcards follow `path.Match`. Globs match repository-relative paths with `/` separators, and also command names for `always_run` and `always_skip`.
-- `languages` is `["go"]`, `["python"]`, `["java"]`, or a combination. An empty list means detect from the tree (`go.mod`, Python project files, Maven or Gradle files). Detection never guesses a language that has no such file.
-- An empty or omitted `store.url` selects the shared per-repository store in section 3.15.1. Setting `"store": { "url": ".skiptrace/store" }` keeps the in-tree layout. `store.scope` is `"repo"` (default) or `"worktree"` and applies only to that default location.
+- Unknown JSON fields are an error.
+- Glob syntax for `ignore`, `outputs`, `always_run`, and `always_skip`: `**` matches any number of path segments. A prefix such as `.git/**` matches `.git` and `.git/config`, not `.github` or `.gitignore`.
+- `store.path` is the local directory store. There is no HTTP store in v1.
 
 #### 4.5.1 `always_run` and `always_skip`
 
 Both are arrays of globs. They select commands. They do not mean "changes to these files should or should not invalidate tests."
 
-A command matches a glob if any of these is true:
-
-- its `name` matches the glob (`path.Match` rules, `**` allowed);
-- its `cwd` matches, or is under a matched directory;
-- one of its test roots matches, or is under a matched directory. Test roots: the Go package directory; the pytest or unittest directory or file; the Maven or Gradle module directory that the command tests.
-
-`always_run` has one more rule, safe because it only causes extra runs: if a command has a candidate record and any recorded `repo:` input path matches an `always_run` glob, the command runs.
+A command matches a glob if its `name` matches, or its `cwd` matches (section 10: name and cwd only). There is no match on recorded input paths and no `always_skip_in_ci`.
 
 `always_run` wins when both would match.
 
 `always_skip`:
 
-- The command is not executed. Decision `skip`, reason `always_skip`, status `skipped`. No record is written. It cannot create a fake pass.
-- `--mode all`, `--mode verify`, `--also-always-skip`, and `always_skip_in_ci` plus a CI environment all run the command instead. CI environment means `SKIPTRACE_CI=1`, or `GITHUB_ACTIONS=true`, or `GITLAB_CI=true`, or `BUILD_BUILDID` set (Azure DevOps), or `JENKINS_URL` set.
-- Default `always_skip_in_ci` is `false`, so a local-only skip of a slow suite cannot silently drop those tests in CI.
+- The command is not executed. Decision `skip`, reason `always_skip`. No record is written. It cannot create a fake pass.
 - An empty list (the default) skips nothing.
 
 Do not use `always_skip` to ignore documentation or generated files. Use `ignore` (paths that are not inputs) and `shadow.ignore` (new files that should not invalidate every command, Q7). Those keep the tests running. `always_skip` means "do not run these test commands."
@@ -1022,7 +918,7 @@ Minimal `skiptrace.json` that only forces an e2e suite and locally skips tests u
 }
 ```
 
-Globs that match no command are ignored and listed by `skiptrace plan` as unused, so a typo is visible. They are not an error, because a directory may exist only on some branches.
+Globs that match no command are ignored. There is no `skiptrace plan` in v1.
 
 See Q26.
 
@@ -1044,42 +940,21 @@ Goal: add skiptrace without changing application code, test code, or build files
 
 ```
 skiptrace doctor
-skiptrace run
-skiptrace explain go/pkg/b           # why did this command run?
+skiptrace record --config skiptrace.json
+skiptrace run --config skiptrace.json
 ```
 
-Optional, only if the team wants a committed policy:
-
-```
-skiptrace init                       # writes skiptrace.json, nothing else
-# edit always_run / always_skip if needed
-skiptrace run
-```
-
-`skiptrace expand --write` remains available to pin the command list in config. It is not required. `skiptrace run` with no `commands` (and with no config file) expands in memory each run, using the expansion cache in section 1.5.
+Write `skiptrace.json` and the tests file by hand. There is no `skiptrace init` and no `skiptrace expand`. `skiptrace run` does not discover commands and does not rewrite argv.
 
 What an adopting repository does not have to change:
 
 - No imports, agents, listeners, or build-plugin changes in Go, Python, or Java source.
 - No edits to `*_test.go`, pytest files, JUnit tests, `go.mod`, `pom.xml`, or Gradle build scripts.
-- No required helper install on a developer laptop. `auto` uses `fanotify-user` or strace.
-- No `.gitignore` and no `.skiptrace/` directory, when the default outside-the-tree store is used.
-- No `skiptrace.json`, if the defaults are enough.
+- No preload library. `auto` uses the helper when `skiptrace-observer --probe` succeeds, otherwise strace. If neither works, every command runs and nothing is stored.
 
-What skiptrace does change at the command line, not in source. These are required for a correct record, and they are injected only into the argv skiptrace launches:
+skiptrace does not inject `-count=1`, `-p no:cacheprovider`, `--no-daemon`, or any other flag. Put those in the tests file if the command needs them. A wrapper the team already runs (`make test`, a CI script) can call `skiptrace run` instead of the bare test command. Tests invoked some other way simply run in full.
 
-- Go: `-count=1`, so Go's own test cache does not hide file reads. `GOCACHE` stays on.
-- pytest: `-p no:cacheprovider`.
-- Gradle: `--no-daemon`. Maven is unchanged aside from `-B` and `-pl`.
-
-A wrapper the team already runs (`make test`, a CI script) can call `skiptrace run` or `skiptrace exec` instead of the bare test command. That is the one script change. Tests invoked some other way, not through skiptrace, simply run in full.
-
-A developer can seed the local store from CI with `skiptrace store pull --from <http store>` and a read-only token. CI records match locally only when the environment key, fingerprints, and inputs match. Local environments often differ, so many will not match. That is safe. Records the developer creates locally remain in the shared per-repository store across branch switches (section 3.15).
-
-See Q25.
-
-
-On laptops, `fanotify-user` usually works (kernel 5.13+, no container). Installing the helper package gives full coverage.
+On a machine without the helper package, strace is the observer. Installing the helper package applies `cap_sys_admin+ep`. If `setcap` is missing, package install fails. It does not succeed without the capability.
 
 ### 5.3 GitHub Actions, air-gap friendly
 
@@ -1203,12 +1078,12 @@ Jenkins and GitLab examples are outside v1, but the CLI covers them: `skiptrace 
 
 The release workflow (`.github/workflows/release.yml` in the skiptrace repository) runs on a signed tag `vX.Y.Z`:
 
-1. Build `preload/libskiptrace_preload.so` for both architectures in a pinned C toolchain image, so `go:embed` picks it up.
-2. Build `cmd/skiptrace` and `cmd/skiptrace-observer` with `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$TAG -X main.commit=$SHA"` for `linux/amd64` and `linux/arm64`.
+1. Build `cmd/skiptrace` and `cmd/skiptrace-observer`. There is no preload library to build.
+2. Build both binaries with `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$TAG -X main.commit=$SHA"` for `linux/amd64` and `linux/arm64`.
 3. Record `go version -m` output for each binary as a minimal SBOM. Optionally generate SPDX or CycloneDX with an approved internal tool.
 4. Write `SHA256SUMS` over every artifact, and one `<artifact>.sha256` file per tarball.
 5. Sign. Air-gapped default: a detached signature over `SHA256SUMS` with a release key held in the internal KMS or HSM, using `cosign sign-blob --key <kms-uri> --tlog-upload=false`, or GPG with a hardware-held key. Sigstore keyless signing needs the public Fulcio and Rekor services, so it is out for air-gapped use. See Q22.
-6. Package RPM (`packaging/rpm/skiptrace.spec`) and DEB (`packaging/deb/`). Each package installs `skiptrace` to `/usr/bin` and the helper to `/usr/libexec/skiptrace/`, creates group `skiptrace`, sets the helper to `root:skiptrace` mode `0750`, and runs `setcap cap_sys_admin+ep` on it in `%post` or `postinst`. Sign RPMs with `rpmsign`. Sign the Debian repository metadata with the repository's GPG key.
+6. Package RPM (`packaging/rpm/skiptrace.spec`) and DEB (`packaging/deb/`). Each package installs `skiptrace` to `/usr/bin` and the helper to `/usr/libexec/skiptrace/`, creates group `skiptrace`, sets the helper to `root:skiptrace` mode `0750`, and runs `setcap cap_sys_admin+ep` on it in `%post` or `postinst`. If `setcap` is missing or fails, the script fails. It must not skip the call or append `|| :`. Sign RPMs with `rpmsign`. Sign the Debian repository metadata with the repository's GPG key.
 7. Publish to Artifactory with `curl -T` (or the JFrog CLI if approved), sending `X-Checksum-Sha256`: tarballs, checksum files, and signatures to a generic repository; RPMs to a YUM repository; DEBs to a Debian repository.
 8. Consumers verify the `SHA256SUMS` signature, then the tarball checksum. Section 5.3 shows the checksum step.
 
@@ -1226,14 +1101,13 @@ The release workflow (`.github/workflows/release.yml` in the skiptrace repositor
 
 ## 6. Language-specific extensions
 
-All v1 language support is file-level (L3). For each language it provides three things: command expansion, fingerprints with always-inputs, and special rules. Section 6.4 describes entity-level work, which is later.
+All v1 language support is file-level (L3). Commands come from the explicit tests file. skiptrace does not expand them and does not inject flags. Section 6.4 describes entity-level work, which is not v1.
 
 ### 6.1 Go
 
 v1:
 
-- `skiptrace expand go [--pattern ./...] [--tags TAGS] [--race] [--offline]` runs `go list -json <pattern>` and emits one command per package that has `TestGoFiles` or `XTestGoFiles`. Name: `go/<package path relative to the module root>`. argv: `["go","test","-count=1",<flags>,"<import path>"]`. `lang: ["go"]`. `network: "none"` only with `--offline`.
-- `-count=1` turns off Go's test result cache, so the test binary really runs and its file reads are observed. skiptrace replaces that cache. Go's build cache (`GOCACHE`) stays on and is zone `buildcache`.
+- The tests file names each Go command and its argv. skiptrace runs that argv unchanged. It does not inject `-count=1`. If Go's test cache would hide file reads, the tests file must pass `-count=1` itself. `GOCACHE` stays on.
 - Always-inputs: `go.mod`, `go.sum`, `go.work`, and `go.work.sum` in the module root and in every parent up to the repository root, plus `vendor/modules.txt`.
 - Fingerprints `go` and `deps:gomodcache` (section 3.4).
 - `//go:embed` files are opened by the `go` command during the build, so R1 records them.
@@ -1249,10 +1123,10 @@ Later:
 
 v1:
 
-- `skiptrace expand python [--runner pytest|unittest] [--group dir|file] [--offline]`. For pytest, it runs `python -m pytest --collect-only -q`, groups test node IDs by file, then by directory (`--group dir` is the default, Q19). argv: `["python","-m","pytest","-q","-p","no:cacheprovider","<dir or file>"]`. `-p no:cacheprovider` stops `.pytest_cache` reads and writes that would couple runs. For unittest: `["python","-m","unittest","discover","-s","<dir>"]`.
+- The tests file names each Python command and its argv. skiptrace does not run pytest collect and does not inject `-p no:cacheprovider`. Put that flag in argv when the command should not use the pytest cache.
 - Always-inputs: `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`, `pytest.ini`, `.python-version`, `requirements*.txt`, `constraints*.txt`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, and every `conftest.py` from the command's directory up to the repository root (absent ones count as `absent`).
 - Rule R5 maps `.pyc` reads to sources. The CI example sets `PYTHONDONTWRITEBYTECODE=1`, so `.py` files are always opened.
-- The `python` fingerprint includes installed distributions, so installing a new version of a package changes every Python command's inputs, even under `fanotify-user`.
+- The `python` fingerprint includes installed distributions, so installing a new version of a package changes every Python command's inputs under the helper and under strace.
 - `.pth` files in `site-packages` are opened at startup and observed under the helper and strace.
 - `importlib.import_module`, `__import__`, and entry points end in an `open` of the module file, which R1 records. Failed import probes are negative lookups. R3 covers them inside the repository.
 - If `PYTHONHASHSEED` is unset, Python picks a random seed per process. That is non-determinism inside the test, not an input. skiptrace does not set it.
@@ -1265,9 +1139,7 @@ Later:
 
 v1:
 
-- `skiptrace expand java --build maven|gradle [--offline]`.
-  - Maven: parses `pom.xml` `<modules>` recursively (`encoding/xml`) and emits one command per module that has `src/test`. argv: `["mvn","-B","-pl","<module>","-am","test"]`, with `-o` inserted after `-B` when `--offline` is given. `-am` builds required upstream modules in the same command, so their compiled classes are outputs of this command, not stale inputs.
-  - Gradle: parses `include` lines in `settings.gradle` or `settings.gradle.kts`, and falls back to `./gradlew -q projects --no-daemon`. argv: `["./gradlew","--no-daemon",":<project>:test"]`, with `--offline` added when requested.
+- The tests file names each Java command and its argv. skiptrace does not parse `pom.xml` or Gradle settings and does not inject `--offline` or `--no-daemon`. Put `--no-daemon` in a Gradle argv when the daemon must stay off.
 - Gradle must run without a daemon. A daemon started by an earlier command does the work outside the observed process tree, and the helper drops its reads as unrelated. skiptrace refuses to record a Gradle command unless its argv has `--no-daemon` or `gradle.properties` sets `org.gradle.daemon=false` (incomplete reason `daemon_not_disabled`). See Q17.
 - Maven Surefire forks test JVMs as child processes, which stay in the tree.
 - Always-inputs: every `pom.xml`, `.mvn/**`, `mvnw`, `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradle/wrapper/gradle-wrapper.properties`, `gradle/libs.versions.toml`, and `**/gradle.lockfile`.
@@ -1325,7 +1197,7 @@ They are always-inputs (R7). A `go.sum` change reruns every Go command in that m
 
 | Mechanism | Covered by |
 |---|---|
-| `dlopen` (C, Python extensions, JNI) | `open` of the `.so` (R1, every observer). The preload shim also records `dlinfo` paths. |
+| `dlopen` (C, Python extensions, JNI) | `open` of the `.so` (R1), seen by the helper and by strace. |
 | Go `plugin.Open` | `dlopen`, same as above. |
 | Go reflection | No file access. The code is in the binary, whose sources are inputs. |
 | Python `importlib`, `__import__`, entry points | `open` of the module file (R1). Probes in the repository are covered by R3. |
@@ -1345,10 +1217,10 @@ Rule R9 handles them. A file that the command both reads and writes, and that is
 
 ### 7.7 Network and databases as inputs
 
-- Network use observed by strace or preload, or not declared absent under fanotify, makes a record non-reusable unless allowed (R11).
+- Network use observed by strace makes a record non-reusable unless allowed (R11). fanotify does not see sockets.
 - `network.allow` entries look like `{"host": "127.0.0.1", "port": 5432, "reason": "postgres service container"}`. The identity of an allowed service should also be an input: put its image digest in the command's `env.set` (for example `PG_IMAGE_DIGEST`), so a new image reruns the command.
 - Package downloads (Go proxy, Maven mirror, PyPI mirror) land in files that are then read and hashed, so a download whose result is a file is covered. With `--offline` expansion, commands do not download.
-- Docker: a test that talks to the Docker daemon (`/var/run/docker.sock`, Testcontainers) does work outside the tree. strace and preload see the `connect` and set `network_used`. Under fanotify, leave such commands at the default `"network": "unknown"`, so they always run.
+- Docker: a test that talks to the Docker daemon (`/var/run/docker.sock`, Testcontainers) does work outside the tree. strace sees the `connect`. Under fanotify, leave such commands at the default `"network": "unknown"`, so they always run.
 
 ### 7.8 Processes outside the tree
 
@@ -1365,7 +1237,7 @@ Rule R9 handles them. A file that the command both reads and writes, and that is
 | Seccomp in containers | The default Docker profile blocks `fanotify_init` without `CAP_SYS_ADMIN`, blocks `bpf` without `CAP_BPF` or `CAP_SYS_ADMIN`, blocks `io_uring_*`, and allows `ptrace` on 4.8+. | In containers, `auto` falls through to strace. Running the helper on the host is possible only if the CI design allows it. |
 | Yama `ptrace_scope` | 0 or 1: strace works. 2: needs `CAP_SYS_PTRACE`. 3: no tracing at all. | `doctor` reports it. strace is unavailable at 2 and 3. |
 | Unprivileged eBPF | `unprivileged_bpf_disabled` 1 or 2 blocks `bpf()` without `CAP_BPF` or `CAP_SYS_ADMIN`. | Not used in v1. |
-| `CAP_DAC_READ_SEARCH` | Needed for `open_by_handle_at`, which resolves fanotify FID handles to files. | Not needed. The helper uses descriptor mode, and `fanotify-user` resolves handles through its own `name_to_handle_at` index. |
+| `CAP_DAC_READ_SEARCH` | Needed for `open_by_handle_at`, which resolves fanotify FID handles to files. | Not needed. The helper uses descriptor mode and `readlink` on the event fd. |
 | SELinux | The `deny_ptrace` boolean blocks strace. Policy may deny `fanotify_init` or the capability. | `doctor` reads the boolean and the enforcing mode. A policy module for the helper (`packaging/selinux/`) is later work. |
 | AppArmor | A profile may deny `ptrace` or `capability sys_admin`. | `doctor` reports the current label. An AppArmor profile for the helper is later work. |
 | Air-gapped | No outbound network. | skiptrace makes no network calls of its own. No telemetry, no update checks. Docs live in the repository. |
@@ -1380,8 +1252,8 @@ Rule R9 handles them. A file that the command both reads and writes, and that is
 
 ### 7.11 Other cases
 
-- 32-bit processes on x86-64: fanotify and strace see them. The preload shim is 64-bit only in v1, so the shim reports `untraceable_exec`.
-- `io_uring`: opens submitted through `io_uring` are not syscalls, so strace and preload cannot see them. fanotify does see them. Under strace and preload, `io_uring_setup` makes the record incomplete.
+- 32-bit processes on x86-64: fanotify and strace see them.
+- `io_uring`: opens submitted through `io_uring` are not syscalls, so strace cannot see them. fanotify does see them. Under strace, `io_uring_setup` makes the record incomplete.
 - Large files are hashed by streaming. A warning is logged above `hash.max_file_size_warn` (default 256 MiB).
 - Paths that are not valid UTF-8 are stored with each invalid byte written as `%XX` and each literal `%` as `%25`. The encoding is reversible and stable.
 - Tests that rewrite the working tree (golden-file updates with `-update`): R9 or R10 makes the run non-reusable.
@@ -1458,81 +1330,30 @@ Scripts in `bench/` run each fixture and two larger open-source projects (vendor
 
 Repository: `github.com/besmiralia/skiptrace` (decision L5). Go module path: `github.com/besmiralia/skiptrace`. The `go` directive in `go.mod` names the oldest Go release the Go team still supports when implementation starts.
 
-Module dependencies: the standard library plus `golang.org/x/sys/unix` (a Go project sub-repository, BSD license) for fanotify, `name_to_handle_at`, capability, and `prctl` wrappers. See Q1.
+Module dependencies: the standard library plus `golang.org/x/sys/unix` for fanotify. Go 1.27, toolchain go1.27.4.
 
 ```
 skiptrace/
-  go.mod
-  go.sum
-  README.md
-  SECURITY.md                   threat model, helper review notes
-  Makefile                      build, test, integration, e2e, release-local
-  cmd/
-    skiptrace/main.go           CLI entry point
-    skiptrace-observer/main.go  privileged fanotify helper, small and separately reviewed
-  internal/
-    cli/                        subcommand flag parsing, exit codes
-    config/                     config types, search order, always_run/always_skip, defaults, strict decoding, validation, digest
-    model/                      KeyMaterial, Record, Input, Signature, canonical JSON, ObserverSem
-    hash/                       file and listing hashes, stat cache
-    pathnorm/                   zones, root discovery, normalization, glob matching
-    store/                      Store interface, signing, gc
-      local/                    directory backend
-      httpstore/                HTTP GET/PUT backend
-    observe/                    Observer interface and Event type
-      fanotify/                 helper client and protocol, unprivileged inode-mark mode, handle index
-      strace/                   launcher and parser
-      preload/                  embedded .so extraction, fd protocol reader
-    runner/                     process start, subreaper, process groups, timeouts, kill grace, logs
-    record/                     rules R1 to R12, completeness
-    plan/                       lookup, explain
-    report/                     text, JSON, JUnit writers
-    doctor/                     probes, DoctorReport
-    lang/
-      golang/                   expand, fingerprint, always-inputs
-      python/                   expand, fingerprint, always-inputs, pyc rule
-      java/                     expand (Maven, Gradle), fingerprint, always-inputs, daemon check
-    testutil/                   fake observer, fake store, temp repositories
-  preload/
-    skiptrace_preload.c         LD_PRELOAD shim
-    Makefile
-  testdata/
-    fixtures/
-      go-basic/
-      python-basic/
-      java-maven/
-      java-gradle/
+  go.mod                        go 1.27, toolchain go1.27.4
+  cmd/skiptrace/                run, record, doctor, gc, version
+  cmd/skiptrace-observer/       fanotify helper; inode marks; cap_sys_admin+ep
+  internal/                     config, engine, observe, plan, record, store, doctor, hash
+  packaging/deb/postinst        setcap; fails if setcap is missing
+  packaging/rpm/skiptrace.spec  %post setcap; fails closed
+  testdata/fixtures/            go, python, java, with tests.json
   e2e/
-    harness_test.go             scenario runner over fixtures
-  bench/
-  examples/
-    github-actions/
-      skiptrace.yml
-      skiptrace-artifactory-store.yml
-    config/
-      go.json
-      python.json
-      java-maven.json
-      java-gradle.json
-  packaging/
-    rpm/skiptrace.spec
-    deb/
-    selinux/                    later
-  skiptrace.json                optional committed config; none in this repo unless added later
-  docs/
-    spec.md                     this spec, kept current
-    observers.md
-    ci.md
-  .github/workflows/
-    ci.yml                      unit, integration matrix, e2e, fuzz smoke
-    release.yml                 build, sign, package, publish to Artifactory
+  examples/github-actions/
+  docs/spec.md
+  .github/workflows/ci.yml      actions/checkout@v6, actions/setup-go@v6, Go 1.27.x
 ```
+
+There is no `preload/`, no `fanotify-user` package, no HTTP store, and no `init` / `exec` / `plan` / `explain` command. The `fake` observer is compiled only with `-tags skiptrace_fake`.
 
 ---
 
 ## 10. Closed for this v1 (not open)
 
-Decisions L1–L7 and the items below are closed for `implement/v1-core`. Draft defaults that contradict them are not v1 behavior.
+Decisions L1–L7 and the items below are closed for v1. Draft text elsewhere in this file is not v1 behavior when it disagrees with this section.
 
 **Observers:** `fanotify-helper` and `strace` only (`auto` tries the helper when its fanotify probe succeeds, else strace, else fail closed). No `fanotify-user`, `preload`, or `LD_PRELOAD` in v1.
 
@@ -1546,32 +1367,13 @@ Decisions L1–L7 and the items below are closed for `implement/v1-core`. Draft 
 
 ---
 
-## Appendix A. v1 implementation order
+## Appendix A. Closed v1, not an implementation backlog
 
-Each step ends with passing tests. A coding agent can follow the steps in order.
+Section 10 is the v1 scope. This appendix is not a list of work to do.
 
-1. `go.mod`, `Makefile`, `.github/workflows/ci.yml` with `go vet` and unit tests.
-2. `internal/model`: the types in sections 3.3, 3.7, and 4.3, canonical JSON, record ID, `ObserverSem = 1`. Golden tests.
-3. `internal/config`: types, search order (`skiptrace.json`, `.skiptrace/config.json`), `always_run` / `always_skip`, defaults, strict decoding, validation, digest.
-4. `internal/hash`: file hash, listing hash, stat cache with the racy guard.
-5. `internal/pathnorm`: zones, root discovery (`go env`, Python, Java), normalization, glob matching.
-6. `internal/store` and `internal/store/local`: list, read, atomic write, gc with `keep_input_sets`, XDG per-repo location, signing.
-7. `internal/observe`: the `Observer` interface and `Event` type, plus a fake observer in `internal/testutil`.
-8. `internal/record`: rules R1 to R12 against the fake observer. Table tests.
-9. `internal/plan`: lookup, explain, overhead budget (section 1.5), plan snapshot (section 3.15.2).
-10. `internal/runner`: process groups, subreaper, timeouts, kill grace, log capture.
-11. `internal/report` and `internal/cli`: `run`, `plan`, `explain`, `exec`, `init`, and `version` with `--observer none` and the fake observer. Exit codes. Zero-config expansion.
-12. `internal/observe/strace`: launcher, parser, golden tests, integration test. This is the first real observer because it needs no privilege.
-13. `testdata/fixtures/go-basic`, `python-basic`, `java-maven`, and `e2e/harness_test.go`. Run the scenarios under strace.
-14. `cmd/skiptrace-observer` and the helper client in `internal/observe/fanotify`. Integration tests on runners with `sudo setcap`.
-15. The unprivileged mode in `internal/observe/fanotify`, with the handle index.
-16. `internal/doctor` and `--observer auto`.
-17. `internal/lang/{golang,python,java}`: expand, fingerprints, always-inputs, the `.pyc` rule, the Gradle daemon check. Add `testdata/fixtures/java-gradle`.
-18. `skiptrace audit fidelity`, `--mode verify`, and the mutation tests.
-19. `internal/store/httpstore` and `store push`, `store pull`, `store export`.
-20. `examples/github-actions/*.yml` and `examples/config/*.json`, exercised in CI against the fixtures with no external network (`--offline` expansion, pre-seeded toolchains).
-21. `preload/` and `internal/observe/preload`.
-22. `.github/workflows/release.yml`, `packaging/rpm`, `packaging/deb`.
+v1 is the engine, the local JSON store, `run` / `record` / `doctor` / `gc` / `version`, the strace observer, and the fanotify helper with inode marks and `cap_sys_admin+ep`. Commands come from the tests file. Config is JSON. CI uses `actions/checkout` and `actions/setup-go` at v6 and Go 1.27.x.
+
+Not in v1, and not open: `fanotify-user`, `LD_PRELOAD`, injecting `-count=1`, and the commands `init`, `exec`, `plan`, `explain`, `trace`, `audit`, `expand`, and `store`. A `fake` observer exists only when tests are built with `-tags skiptrace_fake`. Production help does not list it, and production `Select("fake")` does not observe.
 
 ## Appendix B. Sources checked
 

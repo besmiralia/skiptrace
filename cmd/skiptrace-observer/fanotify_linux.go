@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -91,9 +92,11 @@ func linuxFanotifyObserve(argv []string, repo string) fanResult {
 	for {
 		select {
 		case <-done:
-			if ov := drainFanotify(fd, buf, events, childRoot, absRepo); ov {
+			if why := drainFanotify(fd, buf, events, childRoot, absRepo); why != "" {
 				res.Complete = false
-				res.Reason = "overflow"
+				if res.Reason == "" {
+					res.Reason = why
+				}
 			}
 			goto finish
 		default:
@@ -112,10 +115,10 @@ func linuxFanotifyObserve(argv []string, repo string) fanResult {
 			time.Sleep(5 * time.Millisecond)
 			continue
 		}
-		if ov, fail := parseFanotifyBuf(buf[:n], events, childRoot, absRepo); fail {
+		if ov, why := parseFanotifyBuf(buf[:n], events, childRoot, absRepo); why != "" {
 			res.Complete = false
 			if res.Reason == "" {
-				res.Reason = "readlink"
+				res.Reason = why
 			}
 		} else if ov {
 			res.Complete = false
@@ -145,75 +148,133 @@ finish:
 }
 
 func runChildIncomplete(argv []string, reason string) fanResult {
-	stdoutPipe, stdoutW, _ := os.Pipe()
-	stderrPipe, stderrW, _ := os.Pipe()
+	out, errb, code, err := runChildPipes(argv)
+	if err != nil {
+		return fanResult{ExitCode: code, Complete: false, Reason: reason}
+	}
+	return fanResult{ExitCode: code, Complete: false, Reason: reason, ChildStdout: out, ChildStderr: errb}
+}
+
+// runChildPipes starts the child and copies stdout/stderr concurrently.
+// Copying only after Wait deadlocks once the child fills the pipe (~64KiB).
+func runChildPipes(argv []string) (stdout, stderr []byte, code int, err error) {
+	if len(argv) == 0 {
+		return nil, nil, 1, fmt.Errorf("no argv")
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		return nil, nil, 1, err
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		stdoutR.Close()
+		stdoutW.Close()
+		return nil, nil, 1, err
+	}
 	c := exec.Command(argv[0], argv[1:]...)
 	c.Stdout = stdoutW
 	c.Stderr = stderrW
-	err := c.Run()
+	if err := c.Start(); err != nil {
+		stdoutW.Close()
+		stderrW.Close()
+		stdoutR.Close()
+		stderrR.Close()
+		return nil, nil, 1, err
+	}
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
-	var out, errb bytes.Buffer
-	_, _ = io.Copy(&out, stdoutPipe)
-	_, _ = io.Copy(&errb, stderrPipe)
-	code := 0
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
+	var outB, errB bytes.Buffer
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(&outB, stdoutR)
+		_ = stdoutR.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(&errB, stderrR)
+		_ = stderrR.Close()
+	}()
+	waitErr := c.Wait()
+	wg.Wait()
+	code = 0
+	if waitErr != nil {
+		if ee, ok := waitErr.(*exec.ExitError); ok {
 			code = ee.ExitCode()
 		} else {
 			code = 1
 		}
 	}
-	return fanResult{ExitCode: code, Complete: false, Reason: reason, ChildStdout: out.Bytes(), ChildStderr: errb.Bytes()}
+	return outB.Bytes(), errB.Bytes(), code, nil
+}
+
+// fanotifyMarkFlags stays on inode marks. FAN_MARK_MOUNT is not v1.
+func fanotifyMarkFlags() uint {
+	return unix.FAN_MARK_ADD
+}
+
+// fanotifyMarkMask includes FAN_EVENT_ON_CHILD for directories so a file
+// created after markRepoTree's walk is still reported. Without that bit the
+// open is invisible and Complete stays true.
+func fanotifyMarkMask(isDir bool) uint64 {
+	m := uint64(unix.FAN_OPEN | unix.FAN_ACCESS | unix.FAN_OPEN_EXEC | unix.FAN_ONDIR)
+	if isDir {
+		m |= unix.FAN_EVENT_ON_CHILD
+	}
+	return m
 }
 
 func markRepoTree(fd int, absRepo string) error {
-	mask := uint64(unix.FAN_OPEN | unix.FAN_ACCESS | unix.FAN_OPEN_EXEC | unix.FAN_ONDIR)
 	return filepath.Walk(absRepo, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		m := mask
-		if info.IsDir() {
-			m |= unix.FAN_ONDIR
-		}
-		if err := unix.FanotifyMark(fd, unix.FAN_MARK_ADD, m, unix.AT_FDCWD, path); err != nil {
+		if err := unix.FanotifyMark(fd, fanotifyMarkFlags(), fanotifyMarkMask(info.IsDir()), unix.AT_FDCWD, path); err != nil {
 			return err
 		}
 		return nil
 	})
 }
 
-func drainFanotify(fd int, buf []byte, events map[string]fanEvent, childRoot int, absRepo string) (overflow bool) {
+func drainFanotify(fd int, buf []byte, events map[string]fanEvent, childRoot int, absRepo string) (reason string) {
+	overflow := false
 	for {
 		n, err := unix.Read(fd, buf)
 		if err != nil || n == 0 {
 			break
 		}
-		ov, fail := parseFanotifyBuf(buf[:n], events, childRoot, absRepo)
-		if fail {
-			return true
+		ov, why := parseFanotifyBuf(buf[:n], events, childRoot, absRepo)
+		if why != "" {
+			return why
 		}
 		if ov {
 			overflow = true
 		}
 	}
-	return overflow
+	if overflow {
+		return "overflow"
+	}
+	return ""
 }
 
-func parseFanotifyBuf(data []byte, events map[string]fanEvent, childRoot int, absRepo string) (overflow, fail bool) {
+func parseFanotifyBuf(data []byte, events map[string]fanEvent, childRoot int, absRepo string) (overflow bool, reason string) {
 	const metaSize = int(unsafe.Sizeof(unix.FanotifyEventMetadata{}))
 	for len(data) >= metaSize {
 		meta := (*unix.FanotifyEventMetadata)(unsafe.Pointer(&data[0]))
 		if meta.Event_len < uint32(metaSize) {
-			return true, true
+			return true, "short_event"
 		}
 		if meta.Mask&unix.FAN_Q_OVERFLOW != 0 {
 			overflow = true
 		}
 		if meta.Fd >= 0 {
-			if !pidInChildTree(int(meta.Pid), childRoot) {
+			inTree, unknown := pidInChildTree(int(meta.Pid), childRoot)
+			if unknown || !inTree {
 				_ = unix.Close(int(meta.Fd))
+				if unknown && reason == "" {
+					reason = "unattributed_pid"
+				}
 				data = data[meta.Event_len:]
 				continue
 			}
@@ -221,9 +282,13 @@ func parseFanotifyBuf(data []byte, events map[string]fanEvent, childRoot int, ab
 			path, err := os.Readlink(link)
 			_ = unix.Close(int(meta.Fd))
 			if err != nil {
-				return overflow, true
+				if reason == "" {
+					reason = "readlink"
+				}
+				data = data[meta.Event_len:]
+				continue
 			}
-			if !strings.HasPrefix(filepath.Clean(path), filepath.Clean(absRepo)) {
+			if !pathWithinRepo(path, absRepo) {
 				data = data[meta.Event_len:]
 				continue
 			}
@@ -234,33 +299,75 @@ func parseFanotifyBuf(data []byte, events map[string]fanEvent, childRoot int, ab
 		}
 		data = data[meta.Event_len:]
 	}
-	return overflow, false
+	return overflow, reason
 }
 
-func pidInChildTree(pid, root int) bool {
-	if pid <= 0 {
-		return false
+// pathWithinRepo matches repo and its children, not a sibling such as /repo-other.
+func pathWithinRepo(path, repo string) bool {
+	path = filepath.Clean(path)
+	repo = filepath.Clean(repo)
+	if path == repo {
+		return true
 	}
-	for i := 0; i < 64 && pid > 0; i++ {
+	sep := string(os.PathSeparator)
+	return strings.HasPrefix(path, repo+sep)
+}
+
+// pidInChildTree reports whether pid is root or a descendant.
+// unknown is true when ancestry cannot be read; that must not be treated as "not our child".
+func pidInChildTree(pid, root int) (inTree bool, unknown bool) {
+	if pid <= 0 || root <= 0 {
+		return false, true
+	}
+	seen := map[int]bool{}
+	for i := 0; i < 64; i++ {
 		if pid == root {
-			return true
+			return true, false
 		}
-		pid = parentPID(pid)
+		if pid <= 1 {
+			return false, false
+		}
+		if seen[pid] {
+			return false, true
+		}
+		seen[pid] = true
+		ppid, ok := parentPID(pid)
+		if !ok {
+			return false, true
+		}
+		if ppid == pid {
+			return false, true
+		}
+		pid = ppid
 	}
-	return false
+	return false, true
 }
 
-func parentPID(pid int) int {
+func parentPID(pid int) (int, bool) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	fields := strings.Fields(string(b))
-	if len(fields) < 4 {
-		return 0
+	return parseStatPPID(string(b))
+}
+
+// parseStatPPID reads ppid from /proc/pid/stat. comm is inside parentheses and
+// may contain spaces and parentheses; the field split is the last ')'.
+func parseStatPPID(stat string) (int, bool) {
+	end := strings.LastIndex(stat, ")")
+	if end < 0 || end+1 >= len(stat) {
+		return 0, false
 	}
-	ppid, _ := strconvAtoi(fields[3])
-	return ppid
+	rest := strings.TrimSpace(stat[end+1:])
+	fields := strings.Fields(rest)
+	if len(fields) < 2 {
+		return 0, false
+	}
+	ppid, err := strconvAtoi(fields[1])
+	if err != nil {
+		return 0, false
+	}
+	return ppid, true
 }
 
 func strconvAtoi(s string) (int, error) {
