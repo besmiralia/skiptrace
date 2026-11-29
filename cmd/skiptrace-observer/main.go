@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"log/syslog"
 	"os"
@@ -36,6 +37,20 @@ func main() {
 }
 
 func stEvent(payload string) string { return "STEVENT " + payload }
+
+// writeChildThenEvents writes child stderr, then protocol lines. A missing
+// trailing newline would glue the first STEVENT onto the child's last line.
+func writeChildThenEvents(w io.Writer, childErr []byte, eventLines []string) {
+	if len(childErr) > 0 {
+		_, _ = w.Write(childErr)
+		if childErr[len(childErr)-1] != '\n' {
+			_, _ = w.Write([]byte("\n"))
+		}
+	}
+	for _, e := range eventLines {
+		fmt.Fprintln(w, e)
+	}
+}
 
 func auditLog(msg string) {
 	log.Printf("skiptrace-observer: %s", msg)
@@ -69,12 +84,7 @@ func runSubcommand() {
 	if len(childOut) > 0 {
 		_, _ = os.Stdout.Write(childOut)
 	}
-	if len(childErr) > 0 {
-		_, _ = os.Stderr.Write(childErr)
-	}
-	for _, e := range eventLines {
-		fmt.Fprintln(os.Stderr, e)
-	}
+	writeChildThenEvents(os.Stderr, childErr, eventLines)
 	auditLog("stop")
 	os.Exit(exitCode)
 }

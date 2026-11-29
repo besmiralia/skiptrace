@@ -13,15 +13,15 @@ import (
 )
 
 type DoctorReport struct {
-	Platform          string   `json:"platform"`
-	Kernel            string   `json:"kernel,omitempty"`
-	HelperPath        string   `json:"helper_path"`
-	HelperOK          bool     `json:"helper_ok"`
-	StraceOK          bool     `json:"strace_ok"`
-	FakeOK            bool     `json:"fake_ok"`
-	WorkingObservers  []string `json:"working_observers"`
-	Recommended       string   `json:"recommended"`
-	CgroupParallel    bool     `json:"cgroup_parallel"`
+	Platform         string   `json:"platform"`
+	Kernel           string   `json:"kernel,omitempty"`
+	HelperPath       string   `json:"helper_path"`
+	HelperOK         bool     `json:"helper_ok"`
+	StraceOK         bool     `json:"strace_ok"`
+	FakeOK           bool     `json:"fake_ok"`
+	WorkingObservers []string `json:"working_observers"`
+	Recommended      string   `json:"recommended"`
+	CgroupParallel   bool     `json:"cgroup_parallel"`
 }
 
 func Probe(repoRoot string) *DoctorReport {
@@ -30,9 +30,9 @@ func Probe(repoRoot string) *DoctorReport {
 		repoRoot = wd
 	}
 	r := &DoctorReport{
-		Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		HelperPath: "/usr/libexec/skiptrace/skiptrace-observer",
-		FakeOK:   false,
+		Platform:       runtime.GOOS + "/" + runtime.GOARCH,
+		HelperPath:     "/usr/libexec/skiptrace/skiptrace-observer",
+		FakeOK:         false,
 		CgroupParallel: observe.CgroupAttributionAvailable(),
 	}
 	if k := kernelRelease(); k != "" {

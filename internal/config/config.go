@@ -12,19 +12,19 @@ import (
 )
 
 type Config struct {
-	Version    int           `json:"version"`
-	Store      Store         `json:"store"`
-	Tests      string        `json:"tests"` // path to explicit tests file (required)
-	Observer   ObserverCfg   `json:"observer"`
-	Env        EnvCfg        `json:"env"`
-	Flaky      FlakyCfg      `json:"flaky"`
-	GC         GCCfg         `json:"gc"`
-	Jobs       int           `json:"jobs"`
-	Ignore     []string      `json:"ignore"`
-	Outputs    []string      `json:"outputs"`
-	Overhead   OverheadCfg   `json:"overhead"`
-	AlwaysRun  []string      `json:"always_run"`
-	AlwaysSkip []string      `json:"always_skip"`
+	Version    int         `json:"version"`
+	Store      Store       `json:"store"`
+	Tests      string      `json:"tests"` // path to explicit tests file (required)
+	Observer   ObserverCfg `json:"observer"`
+	Env        EnvCfg      `json:"env"`
+	Flaky      FlakyCfg    `json:"flaky"`
+	GC         GCCfg       `json:"gc"`
+	Jobs       int         `json:"jobs"`
+	Ignore     []string    `json:"ignore"`
+	Outputs    []string    `json:"outputs"`
+	Overhead   OverheadCfg `json:"overhead"`
+	AlwaysRun  []string    `json:"always_run"`
+	AlwaysSkip []string    `json:"always_skip"`
 }
 
 type OverheadCfg struct {
@@ -80,8 +80,8 @@ func Default() *Config {
 			KeepInputSets:  8,
 			MaxAge:         "720h",
 		},
-		Jobs: 1,
-		Ignore: []string{".git/**", ".skiptrace/**"},
+		Jobs:    1,
+		Ignore:  []string{".git/**", ".skiptrace/**"},
 		Outputs: []string{"**/target/**", "**/build/**", "**/__pycache__/**"},
 		Overhead: OverheadCfg{
 			MaxPrepare: "5s",
@@ -233,7 +233,18 @@ func MatchGlob(pattern, path string) bool {
 	}
 	if strings.Contains(pattern, "**") {
 		prefix := strings.TrimSuffix(pattern, "/**")
-		return strings.HasPrefix(path, strings.TrimPrefix(prefix, "./"))
+		prefix = strings.TrimPrefix(prefix, "./")
+		// "pkg/**" must not match "pkg-other". A bare prefix compare does.
+		if prefix == "" {
+			return true
+		}
+		if strings.Contains(prefix, "**") {
+			return false
+		}
+		if path == prefix {
+			return true
+		}
+		return strings.HasPrefix(path, prefix+"/")
 	}
 	return false
 }

@@ -1,5 +1,4 @@
 #!/bin/sh
 set -e
-if command -v setcap >/dev/null 2>&1; then
-  setcap cap_sys_admin+ep /usr/libexec/skiptrace/skiptrace-observer
-fi
+# The helper is not installed unless cap_sys_admin+ep is actually applied.
+setcap cap_sys_admin+ep /usr/libexec/skiptrace/skiptrace-observer

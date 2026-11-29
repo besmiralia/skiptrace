@@ -18,9 +18,9 @@ import (
 )
 
 type Meta struct {
-	Schema      int       `json:"schema"`
-	CreatedAt   time.Time `json:"created_at"`
-	EnvHMACKey  string    `json:"env_hmac_key"`
+	Schema     int       `json:"schema"`
+	CreatedAt  time.Time `json:"created_at"`
+	EnvHMACKey string    `json:"env_hmac_key"`
 }
 
 type Local struct {

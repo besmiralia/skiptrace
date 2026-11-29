@@ -73,6 +73,21 @@ func parseHelperProtocol(stderr []byte, repoRoot string) (childStderr []byte, ev
 	complete = true
 	var child bytes.Buffer
 	for _, line := range strings.Split(string(stderr), "\n") {
+		if line == "" {
+			continue
+		}
+		// A glued or truncated STEVENT is not a finished event. Later lines
+		// must not keep the trace complete after one was dropped.
+		if strings.HasPrefix(line, "STEVENT") && !strings.HasPrefix(line, stEventPrefix) {
+			complete = false
+			incomplete = append(incomplete, "partial_stevent")
+			continue
+		}
+		if idx := strings.Index(line, stEventPrefix); idx > 0 {
+			complete = false
+			incomplete = append(incomplete, "glued_stevent")
+			continue
+		}
 		if strings.HasPrefix(line, stEventPrefix) {
 			payload := strings.TrimPrefix(line, stEventPrefix)
 			if strings.HasPrefix(payload, "incomplete ") {
@@ -100,10 +115,8 @@ func parseHelperProtocol(stderr []byte, repoRoot string) (childStderr []byte, ev
 			incomplete = append(incomplete, "unknown_stevent")
 			continue
 		}
-		if line != "" {
-			child.WriteString(line)
-			child.WriteByte('\n')
-		}
+		child.WriteString(line)
+		child.WriteByte('\n')
 	}
 	if len(events) == 0 && complete {
 		complete = false

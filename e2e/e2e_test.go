@@ -162,7 +162,7 @@ func testAncestorNewFile(t *testing.T, lang string) {
 	}
 }
 
-func TestStraceAncestorNewFileNoSkip_Go(t *testing.T)    { testAncestorNewFile(t, "go") }
+func TestStraceAncestorNewFileNoSkip_Go(t *testing.T)     { testAncestorNewFile(t, "go") }
 func TestStraceAncestorNewFileNoSkip_Python(t *testing.T) { testAncestorNewFile(t, "python") }
 func TestStraceAncestorNewFileNoSkip_Java(t *testing.T)   { testAncestorNewFile(t, "java") }
 

@@ -22,6 +22,9 @@ func CgroupAttributionAvailable() bool {
 func Select(kind, helperPath, stracePath, repoRoot string) (Observer, error) {
 	switch kind {
 	case "fake":
+		if f := newFakeObserver(); f != nil {
+			return f, nil
+		}
 		return NewIncomplete("fake_not_allowed"), nil
 	case "strace":
 		s := NewStrace(stracePath)
