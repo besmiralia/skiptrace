@@ -46,25 +46,24 @@ Recording more inputs than the command needed is safe. It lowers the skip rate a
 
 ## 1. Architecture overview
 
-### 1.1 What "inspired by Land" means here
+### 1.1 Design scope
 
-Land (useland.dev, Ataraxy Labs) is a hosted merge-and-CI service for coding agents. Its public docs say it records every file each test command reads, reruns a command only when one of those files changed, records "file contents, directory listings and files that were missing", never carries a test that used the network, and runs each test in a Firecracker microVM with an eBPF sensor. Test commands are listed one per line in `.land/tests`. It skips whole commands, not single tests inside a command.
+skiptrace is built around these rules:
 
-skiptrace keeps these ideas:
-
-- The unit of skipping is a test command.
+- The unit of skipping is a test command, not a single test inside a command.
 - Inputs are observed at runtime, not predicted from import graphs.
 - A result is reusable on any branch when the inputs hash the same.
 - Missing files and directory listings are inputs too.
 - Network use makes a result non-reusable by default.
 
-skiptrace does not copy these parts:
+Out of scope for skiptrace:
 
 - No hosted service, control plane, data plane, account, login, or code upload.
 - No microVM runner fleet. Commands run on your existing CI runners.
-- No merge engine, merge queue, function-level merge, signed landing attestations, or test-edit refusal.
+- No merge engine, merge queue, function-level merge, signed merge attestations, or test-edit refusal.
 - No root-in-a-VM eBPF sensor. Enterprise runners rarely grant root, so skiptrace uses fanotify through a narrow helper, with unprivileged fallbacks.
-- No Land code, docs text, or file formats. The command list format here is skiptrace's own.
+
+The command-list format is skiptrace's own.
 
 ### 1.2 Components
 
@@ -354,7 +353,7 @@ Hard limits, and the rule that keeps them safe:
 
 ### 2.7 Options not chosen
 
-- eBPF. With root it would be the strongest observer: kernel-side filtering by cgroup, negative lookups, low overhead. Land uses an eBPF sensor inside its own VMs. It needs `CAP_BPF` and `CAP_PERFMON` (5.8+) or `CAP_SYS_ADMIN`. `unprivileged_bpf_disabled` set to 1 or 2 blocks `bpf()` without those capabilities. It also needs a third-party loader and compiled BPF objects. It conflicts with L2 and with a stdlib-first build. Later backend at most.
+- eBPF. With root it would be the strongest observer: kernel-side filtering by cgroup, negative lookups, low overhead. It needs `CAP_BPF` and `CAP_PERFMON` (5.8+) or `CAP_SYS_ADMIN`. `unprivileged_bpf_disabled` set to 1 or 2 blocks `bpf()` without those capabilities. It also needs a third-party loader and compiled BPF objects. It conflicts with L2 and with a stdlib-first build. Later backend at most.
 - seccomp user notification (`SECCOMP_RET_USER_NOTIF`, 5.0; `SECCOMP_USER_NOTIF_FLAG_CONTINUE`, 5.5). It is unprivileged, scoped to the process tree, and sees negative lookups and Go. It needs `no_new_privs`, which stops set-user-ID programs from gaining privilege inside tests. Reading path arguments from `/proc/<pid>/mem` passes the same ptrace access check as strace. Only one listener filter is allowed per thread (`EBUSY`). Strong candidate for a later backend. See Q14.
 
 ---
@@ -1375,7 +1374,6 @@ Each step ends with passing tests. A coding agent can follow the steps in order.
 - Docker seccomp docs and the moby default profile (`profiles/seccomp/default.json`): `ptrace` and `process_vm_readv` allowed on 4.8+; `fanotify_init` only with `CAP_SYS_ADMIN`; `bpf` only with `CAP_BPF` or `CAP_SYS_ADMIN`; `io_uring_*` blocked; `seccomp` allowed; `open_by_handle_at` only with `CAP_DAC_READ_SEARCH`.
 - GitHub Docs, dependency caching reference: branch and merge-ref scoping, 7-day eviction, 10 GB default limit.
 - Go source: `src/internal/testlog/log.go`, `src/testing/internal/testdeps/deps.go`, `src/cmd/go/internal/test/test.go` (`-test.testlogfile`, `# test log` header).
-- Land: useland.dev home, how-it-works, docs introduction, limits, tests and environment, architecture, and `llms.txt`.
 
 ## Appendix C. Unverified facts and assumptions
 
