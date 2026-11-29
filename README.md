@@ -352,7 +352,7 @@ Pin `@main` to a commit SHA when the step should stay still. `version` pins the 
 
 `command` defaults to `auto`. A push to the default branch runs `record`. Every other event runs `run`. `record` runs every command and stores what each one read. `run` reuses the cached store and executes only the commands that read something new.
 
-The cache key starts with `cache-key` (default `skiptrace`), then the runner OS, arch, and branch. A pull request restores its own store first, then a store saved for the same OS and arch. The first job on a cold cache runs everything and fills the store.
+The cache key starts with `cache-key` (default `skiptrace`), then the runner OS, arch, and branch. A pull request restores its own store first, then a store saved for the same OS and arch. The first job on a cold cache runs everything and fills the store. A successful command that leaves the store unchanged does not upload another copy.
 
 `command: setup` installs skiptrace, runs doctor, and stops. The step output `bin` is the binary path, for a job that calls skiptrace from its own script.
 
@@ -365,7 +365,7 @@ If `doctor` exits 3, the commands still run and nothing is stored, so the next j
 | `repo` | the workspace | `--repo` |
 | `version` | `latest` | release tag, or `latest`. Ignored when `bin` is set |
 | `bin` | | binary to use instead of a release |
-| `cache` | `true` | restore and save the store |
+| `cache` | `true` | restore the store, and save it when the command succeeds and the store changed |
 | `cache-key` | `skiptrace` | prefix of the cache key |
 | `install-strace` | `true` | `apt-get install strace` when `strace` is missing |
 | `observer` | | `--observer`: `auto`, `strace`, or `fanotify-helper` |

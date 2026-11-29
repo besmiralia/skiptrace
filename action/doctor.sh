@@ -4,9 +4,11 @@ set -euo pipefail
 
 bin=${SKIPTRACE_BIN:?}
 repo=${SKIPTRACE_REPO_ROOT:?}
+here=$(cd "$(dirname "$0")" && pwd)
+config=$(bash "$here/config-path.sh")
 args=(doctor --repo "$repo")
-if [[ -n "${SKIPTRACE_CONFIG:-}" ]]; then
-  args+=(--config "$SKIPTRACE_CONFIG")
+if [[ -n "$config" ]]; then
+  args+=(--config "$config")
 fi
 
 set +e

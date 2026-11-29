@@ -5,9 +5,11 @@ set -euo pipefail
 bin=${SKIPTRACE_BIN:?}
 cmd=${SKIPTRACE_RUN:?}
 repo=${SKIPTRACE_REPO_ROOT:?}
+here=$(cd "$(dirname "$0")" && pwd)
+config=$(bash "$here/config-path.sh")
 args=("$cmd" --repo "$repo")
-if [[ -n "${SKIPTRACE_CONFIG:-}" ]]; then
-  args+=(--config "$SKIPTRACE_CONFIG")
+if [[ -n "$config" ]]; then
+  args+=(--config "$config")
 fi
 if [[ -n "${SKIPTRACE_OBSERVER:-}" ]]; then
   args+=(--observer "$SKIPTRACE_OBSERVER")

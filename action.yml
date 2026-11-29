@@ -11,7 +11,7 @@ inputs:
       setup installs skiptrace, runs doctor, and stops.
     default: auto
   config:
-    description: Config file passed to --config. Empty uses skiptrace's search order.
+    description: Config file passed to --config. Empty uses skiptrace's search order, including SKIPTRACE_CONFIG.
     default: ""
   repo:
     description: Repository root passed to --repo.
@@ -23,7 +23,7 @@ inputs:
     description: Use this skiptrace binary instead of downloading a release.
     default: ""
   cache:
-    description: Restore the store before run or record, and save it when the command succeeds.
+    description: Restore the store before run or record, and save it when the command succeeds and the store changed.
     default: "true"
   cache-key:
     description: Prefix of the Actions cache key. The runner OS, arch, and branch are appended.
@@ -62,7 +62,7 @@ runs:
         fi
 
     - name: Install strace
-      if: inputs.install-strace == 'true'
+      if: success() && inputs.install-strace == 'true'
       shell: bash
       run: |
         if command -v strace >/dev/null 2>&1; then
@@ -84,7 +84,7 @@ runs:
       env:
         SKIPTRACE_BIN: ${{ steps.install.outputs.bin }}
         SKIPTRACE_REPO_ROOT: ${{ inputs.repo }}
-        SKIPTRACE_CONFIG: ${{ inputs.config }}
+        SKIPTRACE_CONFIG_INPUT: ${{ inputs.config }}
       run: bash "${{ github.action_path }}/action/doctor.sh"
 
     - name: Choose command
@@ -100,33 +100,53 @@ runs:
 
     - name: Store path
       id: store
-      if: steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       shell: bash
       env:
         REPO: ${{ inputs.repo }}
-        CONFIG: ${{ inputs.config }}
+        SKIPTRACE_CONFIG_INPUT: ${{ inputs.config }}
       run: |
-        path=$(bash "${{ github.action_path }}/action/store-path.sh" "$REPO" "$CONFIG")
+        config=$(bash "${{ github.action_path }}/action/config-path.sh")
+        path=$(bash "${{ github.action_path }}/action/store-path.sh" "$REPO" "$config")
         echo "path=$path" >> "$GITHUB_OUTPUT"
 
+    - name: Cache key
+      id: cache-key
+      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      shell: bash
+      env:
+        PREFIX: ${{ inputs.cache-key }}
+      run: |
+        bash "${{ github.action_path }}/action/cache-key.sh" >> "$GITHUB_OUTPUT"
+
     - name: Restore skiptrace store
-      if: steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.store.outputs.path }}
-        key: ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.run_id }}
+        key: ${{ steps.cache-key.outputs.primary }}
         restore-keys: |
-          ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-
-          ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-
+          ${{ steps.cache-key.outputs.branch }}
+          ${{ steps.cache-key.outputs.any }}
+
+    - name: Fingerprint store
+      id: store-before
+      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      shell: bash
+      env:
+        STORE: ${{ steps.store.outputs.path }}
+      run: |
+        fp=$(bash "${{ github.action_path }}/action/store-fingerprint.sh" "$STORE")
+        echo "fp=$fp" >> "$GITHUB_OUTPUT"
 
     - name: Run skiptrace
-      if: steps.plan.outputs.command != 'setup'
+      if: success() && steps.plan.outputs.command != 'setup'
       shell: bash
       env:
         SKIPTRACE_BIN: ${{ steps.install.outputs.bin }}
         SKIPTRACE_RUN: ${{ steps.plan.outputs.command }}
         SKIPTRACE_REPO_ROOT: ${{ inputs.repo }}
-        SKIPTRACE_CONFIG: ${{ inputs.config }}
+        SKIPTRACE_CONFIG_INPUT: ${{ inputs.config }}
         SKIPTRACE_OBSERVER: ${{ inputs.observer }}
         SKIPTRACE_OVERHEAD_BUDGET: ${{ inputs.overhead-budget }}
         SKIPTRACE_NO_OVERHEAD_BUDGET: ${{ inputs.no-overhead-budget }}
@@ -138,11 +158,18 @@ runs:
       shell: bash
       env:
         STORE: ${{ steps.store.outputs.path }}
+        BEFORE: ${{ steps.store-before.outputs.fp }}
       run: |
-        if [ -d "$STORE" ]; then
-          echo "save=true" >> "$GITHUB_OUTPUT"
-        else
+        if [[ ! -d "$STORE" ]]; then
           echo "save=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        after=$(bash "${{ github.action_path }}/action/store-fingerprint.sh" "$STORE")
+        if [[ "$after" == "$BEFORE" ]]; then
+          echo "save=false" >> "$GITHUB_OUTPUT"
+          echo "skiptrace store unchanged, not saving cache"
+        else
+          echo "save=true" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Save skiptrace store
@@ -150,4 +177,4 @@ runs:
       uses: actions/cache/save@v4
       with:
         path: ${{ steps.store.outputs.path }}
-        key: ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.run_id }}
+        key: ${{ steps.cache-key.outputs.primary }}
