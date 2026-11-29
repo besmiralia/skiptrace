@@ -1,0 +1,153 @@
+name: skiptrace
+description: Install skiptrace, check the file watcher, and run or record the commands in your config. The store is cached between jobs.
+branding:
+  icon: terminal
+  color: gray-dark
+inputs:
+  command:
+    description: |
+      run, record, setup, or auto.
+      auto records on a push to the default branch and runs otherwise.
+      setup installs skiptrace, runs doctor, and stops.
+    default: auto
+  config:
+    description: Config file passed to --config. Empty uses skiptrace's search order.
+    default: ""
+  repo:
+    description: Repository root passed to --repo.
+    default: ${{ github.workspace }}
+  version:
+    description: Release to install (a vX.Y.Z tag, or latest). Ignored when bin is set.
+    default: latest
+  bin:
+    description: Use this skiptrace binary instead of downloading a release.
+    default: ""
+  cache:
+    description: Restore the store before run or record, and save it when the command succeeds.
+    default: "true"
+  cache-key:
+    description: Prefix of the Actions cache key. The runner OS, arch, and branch are appended.
+    default: skiptrace
+  install-strace:
+    description: Install strace with apt when it is not already on PATH.
+    default: "true"
+  observer:
+    description: Passed as --observer when set (auto, strace, or fanotify-helper).
+    default: ""
+  overhead-budget:
+    description: Passed as --overhead-budget when set. Example 30s.
+    default: ""
+  no-overhead-budget:
+    description: Pass --no-overhead-budget.
+    default: "false"
+  token:
+    description: Token used to read the GitHub release when version is latest.
+    default: ${{ github.token }}
+outputs:
+  bin:
+    description: Path to the skiptrace binary.
+    value: ${{ steps.install.outputs.bin }}
+  command:
+    description: The command selected for this job (run, record, or setup).
+    value: ${{ steps.plan.outputs.command }}
+runs:
+  using: composite
+  steps:
+    - name: Require Linux
+      shell: bash
+      run: |
+        if [ "${RUNNER_OS}" != "Linux" ]; then
+          echo "skiptrace runs on Linux. This runner is ${RUNNER_OS}." >&2
+          exit 1
+        fi
+
+    - name: Install strace
+      if: inputs.install-strace == 'true'
+      shell: bash
+      run: |
+        if command -v strace >/dev/null 2>&1; then
+          exit 0
+        fi
+        sudo apt-get update && sudo apt-get install -y strace
+
+    - name: Install skiptrace
+      id: install
+      shell: bash
+      env:
+        SKIPTRACE_VERSION: ${{ inputs.version }}
+        SKIPTRACE_BIN: ${{ inputs.bin }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+      run: bash "${{ github.action_path }}/action/install.sh"
+
+    - name: Doctor
+      shell: bash
+      env:
+        SKIPTRACE_BIN: ${{ steps.install.outputs.bin }}
+        SKIPTRACE_REPO_ROOT: ${{ inputs.repo }}
+        SKIPTRACE_CONFIG: ${{ inputs.config }}
+      run: bash "${{ github.action_path }}/action/doctor.sh"
+
+    - name: Choose command
+      id: plan
+      shell: bash
+      env:
+        SKIPTRACE_COMMAND: ${{ inputs.command }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        cmd=$(bash "${{ github.action_path }}/action/select-command.sh")
+        echo "command=$cmd" >> "$GITHUB_OUTPUT"
+        echo "skiptrace command: $cmd"
+
+    - name: Store path
+      id: store
+      if: steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      shell: bash
+      env:
+        REPO: ${{ inputs.repo }}
+        CONFIG: ${{ inputs.config }}
+      run: |
+        path=$(python3 "${{ github.action_path }}/action/store-path.py" "$REPO" "$CONFIG")
+        echo "path=$path" >> "$GITHUB_OUTPUT"
+
+    - name: Restore skiptrace store
+      if: steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.store.outputs.path }}
+        key: ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.run_id }}
+        restore-keys: |
+          ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-
+          ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Run skiptrace
+      if: steps.plan.outputs.command != 'setup'
+      shell: bash
+      env:
+        SKIPTRACE_BIN: ${{ steps.install.outputs.bin }}
+        SKIPTRACE_RUN: ${{ steps.plan.outputs.command }}
+        SKIPTRACE_REPO_ROOT: ${{ inputs.repo }}
+        SKIPTRACE_CONFIG: ${{ inputs.config }}
+        SKIPTRACE_OBSERVER: ${{ inputs.observer }}
+        SKIPTRACE_OVERHEAD_BUDGET: ${{ inputs.overhead-budget }}
+        SKIPTRACE_NO_OVERHEAD_BUDGET: ${{ inputs.no-overhead-budget }}
+      run: bash "${{ github.action_path }}/action/run.sh"
+
+    - name: Decide whether to save the store
+      id: cache-save
+      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      shell: bash
+      env:
+        STORE: ${{ steps.store.outputs.path }}
+      run: |
+        if [ -d "$STORE" ]; then
+          echo "save=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "save=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save skiptrace store
+      if: steps.cache-save.outputs.save == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.store.outputs.path }}
+        key: ${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.run_id }}

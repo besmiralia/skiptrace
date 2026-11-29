@@ -324,9 +324,7 @@ skiptrace skips a command only when a complete observation of an earlier passing
 
 ## CI
 
-Cache `.skiptrace/store` between jobs. The first job on a cold cache runs everything and fills the store. Later jobs skip commands whose inputs match.
-
-`examples/github-actions/skiptrace.yml` builds the binary and runs `record`, then `run`, against the Go fixture. A workflow for your own repository looks like this:
+On GitHub Actions, one step installs a release, installs `strace` when it is missing, runs `skiptrace doctor`, and caches the store. The job needs `actions: write` so that save can run. Install the toolchain in an earlier step. The action runs on Linux.
 
 ```yaml
 name: tests
@@ -335,31 +333,46 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
-      - name: Restore skiptrace store
-        uses: actions/cache@v4
+      - uses: besmiralia/skiptrace@main
         with:
-          path: .skiptrace/store
-          key: skiptrace-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            skiptrace-${{ runner.os }}-
-
-      - name: Test
-        run: |
-          set -euo pipefail
-          if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ]; then
-            skiptrace record --config skiptrace.json
-          else
-            skiptrace run --config skiptrace.json
-          fi
+          config: skiptrace.json
 ```
 
-`record` on the default branch runs every command and stores what each one read. `run` on other branches reuses the cached store and executes only the commands that read something new. Install `strace` on the runner image, or install the helper, and confirm with `skiptrace doctor` in an earlier step. If `doctor` exits 3, this job still runs the tests and stores nothing, so the next job cannot skip.
+Pin `@main` to a commit SHA when the step should stay still. `version` pins the binary (`latest` or `v1.0.1`).
+
+`command` defaults to `auto`. A push to the default branch runs `record`. Every other event runs `run`. `record` runs every command and stores what each one read. `run` reuses the cached store and executes only the commands that read something new.
+
+The cache key starts with `cache-key` (default `skiptrace`), then the runner OS, arch, and branch. A pull request restores its own store first, then a store saved for the same OS and arch. The first job on a cold cache runs everything and fills the store.
+
+`command: setup` installs skiptrace, runs doctor, and stops. The step output `bin` is the binary path, for a job that calls skiptrace from its own script.
+
+If `doctor` exits 3, the commands still run and nothing is stored, so the next job cannot skip. The step warns and continues.
+
+| input | default | meaning |
+|---|---|---|
+| `command` | `auto` | `run`, `record`, `setup`, or `auto` |
+| `config` | | `--config`. Empty uses the search order |
+| `repo` | the workspace | `--repo` |
+| `version` | `latest` | release tag, or `latest`. Ignored when `bin` is set |
+| `bin` | | binary to use instead of a release |
+| `cache` | `true` | restore and save the store |
+| `cache-key` | `skiptrace` | prefix of the cache key |
+| `install-strace` | `true` | `apt-get install strace` when `strace` is missing |
+| `observer` | | `--observer`: `auto`, `strace`, or `fanotify-helper` |
+| `overhead-budget` | | `--overhead-budget`, for example `30s` |
+| `no-overhead-budget` | `false` | `--no-overhead-budget` |
+
+`examples/github-actions/skiptrace.yml` builds this repository and runs `record`, then `run`, against the Go fixture. That workflow is for this repository. The step above is the one to copy.
 
 `skiptrace gc` removes records older than `gc.max_age` (720 hours by default) after a command has more stored runs than `gc.keep_per_command` (8 by default). Records are shared across branches of the same repository: a passing observation is reused wherever the inputs still match, including after a branch switch.
 
