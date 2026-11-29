@@ -51,8 +51,24 @@ func linuxFanotifyObserve(argv []string, repo string) fanResult {
 	}
 	defer unix.Close(fd)
 
-	if err := markRepoTree(fd, absRepo); err != nil {
+	dirs, err := markRepoTree(fd, absRepo)
+	if err != nil {
 		return runChildIncomplete(argv, "fanotify_mark")
+	}
+	marked := make(map[dirID]struct{}, len(dirs))
+	for _, d := range dirs {
+		marked[d.id] = struct{}{}
+	}
+	// inotify sees a directory that appears after the walk, including one
+	// that is removed before we look again. fanotify inode marks do not.
+	inoFd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		return runChildIncomplete(argv, "inotify_init")
+	}
+	defer unix.Close(inoFd)
+	wdPath, err := watchNewDirectories(inoFd, dirs)
+	if err != nil {
+		return runChildIncomplete(argv, "inotify_watch")
 	}
 
 	stdoutPipe, stdoutW, err := os.Pipe()
@@ -89,44 +105,56 @@ func linuxFanotifyObserve(argv []string, repo string) fanResult {
 	}()
 
 	buf := make([]byte, 24*1024)
+	inoBuf := make([]byte, 64*1024)
+	note := func(why string) {
+		if why == "" {
+			return
+		}
+		res.Complete = false
+		if res.Reason == "" {
+			res.Reason = why
+		}
+	}
 	for {
 		select {
 		case <-done:
-			if why := drainFanotify(fd, buf, events, childRoot, absRepo); why != "" {
-				res.Complete = false
-				if res.Reason == "" {
-					res.Reason = why
-				}
-			}
 			goto finish
 		default:
 		}
-		n, err := unix.Read(fd, buf)
-		if err != nil {
-			if errors.Is(err, syscall.EAGAIN) {
-				time.Sleep(5 * time.Millisecond)
-				continue
+		fanN, fanErr := unix.Read(fd, buf)
+		if fanErr != nil {
+			if !errors.Is(fanErr, syscall.EAGAIN) {
+				note("read_error")
+				break
 			}
-			res.Complete = false
-			res.Reason = "read_error"
-			break
+		} else if fanN > 0 {
+			if ov, why := parseFanotifyBuf(buf[:fanN], events, childRoot, absRepo); why != "" {
+				note(why)
+			} else if ov {
+				note("overflow")
+			}
 		}
-		if n == 0 {
+		inoN, inoErr := unix.Read(inoFd, inoBuf)
+		if inoErr != nil {
+			if !errors.Is(inoErr, syscall.EAGAIN) {
+				note("inotify_read")
+				break
+			}
+		} else if inoN > 0 {
+			note(parseInotify(inoBuf[:inoN], wdPath, marked))
+		}
+		if (fanErr != nil || fanN == 0) && (inoErr != nil || inoN == 0) {
 			time.Sleep(5 * time.Millisecond)
-			continue
-		}
-		if ov, why := parseFanotifyBuf(buf[:n], events, childRoot, absRepo); why != "" {
-			res.Complete = false
-			if res.Reason == "" {
-				res.Reason = why
-			}
-		} else if ov {
-			res.Complete = false
-			res.Reason = "overflow"
 		}
 	}
 
 finish:
+	note(drainFanotify(fd, buf, events, childRoot, absRepo))
+	note(drainInotify(inoFd, inoBuf, wdPath, marked))
+	// A directory still on disk that we never marked is the same hole when
+	// the create event was lost. Notification marks cannot prove that every
+	// open under it was seen, so this stays incomplete even if we notice it.
+	note(unmarkedDirectory(absRepo, marked))
 	code := 0
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()
@@ -215,8 +243,11 @@ func fanotifyMarkFlags() uint {
 }
 
 // fanotifyMarkMask includes FAN_EVENT_ON_CHILD for directories so a file
-// created after markRepoTree's walk is still reported. Without that bit the
-// open is invisible and Complete stays true.
+// created after markRepoTree's walk is still reported. That bit covers
+// immediate children only. A directory created during the run is not marked,
+// and opens inside it (or inside a nested new directory) are invisible.
+// FAN_MARK_MOUNT is not used. A late mark cannot prove those opens were
+// seen, because this group is notification-class and does not block the child.
 func fanotifyMarkMask(isDir bool) uint64 {
 	m := uint64(unix.FAN_OPEN | unix.FAN_ACCESS | unix.FAN_OPEN_EXEC | unix.FAN_ONDIR)
 	if isDir {
@@ -225,16 +256,181 @@ func fanotifyMarkMask(isDir bool) uint64 {
 	return m
 }
 
-func markRepoTree(fd int, absRepo string) error {
-	return filepath.Walk(absRepo, func(path string, info os.FileInfo, err error) error {
+type dirID struct {
+	dev uint64
+	ino uint64
+}
+
+type markedDir struct {
+	path string
+	id   dirID
+}
+
+func markRepoTree(fd int, absRepo string) ([]markedDir, error) {
+	var dirs []markedDir
+	err := filepath.Walk(absRepo, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if err := unix.FanotifyMark(fd, fanotifyMarkFlags(), fanotifyMarkMask(info.IsDir()), unix.AT_FDCWD, path); err != nil {
 			return err
 		}
+		if !info.IsDir() {
+			return nil
+		}
+		id, err := dirIDOf(path)
+		if err != nil {
+			return err
+		}
+		dirs = append(dirs, markedDir{path: path, id: id})
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return dirs, nil
+}
+
+func dirIDOf(path string) (dirID, error) {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return dirID{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return dirID{}, fmt.Errorf("not a directory")
+	}
+	return dirID{dev: st.Dev, ino: st.Ino}, nil
+}
+
+func watchNewDirectories(fd int, dirs []markedDir) (map[int32]string, error) {
+	wdPath := make(map[int32]string, len(dirs))
+	const mask = uint32(unix.IN_CREATE | unix.IN_MOVED_TO | unix.IN_ONLYDIR)
+	for _, d := range dirs {
+		wd, err := unix.InotifyAddWatch(fd, d.path, mask)
+		if err != nil {
+			return nil, err
+		}
+		wdPath[int32(wd)] = d.path
+	}
+	return wdPath, nil
+}
+
+func drainInotify(fd int, buf []byte, wdPath map[int32]string, marked map[dirID]struct{}) string {
+	reason := ""
+	for {
+		n, err := unix.Read(fd, buf)
+		if err != nil || n == 0 {
+			if err != nil && !errors.Is(err, syscall.EAGAIN) {
+				return firstReason(reason, "inotify_read")
+			}
+			return reason
+		}
+		reason = firstReason(reason, parseInotify(buf[:n], wdPath, marked))
+	}
+}
+
+func parseInotify(data []byte, wdPath map[int32]string, marked map[dirID]struct{}) string {
+	reason := ""
+	off := 0
+	for off+unix.SizeofInotifyEvent <= len(data) {
+		ev := (*unix.InotifyEvent)(unsafe.Pointer(&data[off]))
+		nameLen := int(ev.Len)
+		if nameLen < 0 || off+unix.SizeofInotifyEvent+nameLen > len(data) {
+			return firstReason(reason, "inotify_parse")
+		}
+		name := ""
+		if nameLen > 0 {
+			name = cString(data[off+unix.SizeofInotifyEvent : off+unix.SizeofInotifyEvent+nameLen])
+		}
+		mask := ev.Mask
+		wd := ev.Wd
+		off += unix.SizeofInotifyEvent + nameLen
+		if why := classifyDirEvent(mask, wd, name, wdPath, marked); why != "" {
+			reason = firstReason(reason, why)
+		}
+	}
+	if off != len(data) {
+		return firstReason(reason, "inotify_parse")
+	}
+	return reason
+}
+
+func cString(b []byte) string {
+	for i, c := range b {
+		if c == 0 {
+			return string(b[:i])
+		}
+	}
+	return string(b)
+}
+
+func firstReason(cur, next string) string {
+	if cur != "" {
+		return cur
+	}
+	return next
+}
+
+// classifyDirEvent reports a directory that was not inode-marked up front.
+// A create is always new. A move-in of a directory we already marked (rename
+// inside the tree) keeps its inode mark, so that one stays complete.
+func classifyDirEvent(mask uint32, wd int32, name string, wdPath map[int32]string, marked map[dirID]struct{}) string {
+	if mask&unix.IN_Q_OVERFLOW != 0 {
+		return "inotify_overflow"
+	}
+	if mask&unix.IN_ISDIR == 0 {
+		return ""
+	}
+	if mask&unix.IN_CREATE != 0 {
+		return "new_directory"
+	}
+	if mask&unix.IN_MOVED_TO == 0 {
+		return ""
+	}
+	parent, ok := wdPath[wd]
+	if !ok || name == "" || name == "." || name == ".." {
+		return "new_directory"
+	}
+	id, err := dirIDOf(filepath.Join(parent, name))
+	if err != nil {
+		return "new_directory"
+	}
+	if _, known := marked[id]; !known {
+		return "new_directory"
+	}
+	return ""
+}
+
+// unmarkedDirectory is the backstop when a new directory is still present
+// and its create event was not what made the run incomplete.
+func unmarkedDirectory(root string, marked map[dirID]struct{}) string {
+	found := ""
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			found = "new_directory"
+			return err
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		id, idErr := dirIDOf(path)
+		if idErr != nil {
+			found = "new_directory"
+			return idErr
+		}
+		if _, ok := marked[id]; !ok {
+			found = "new_directory"
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if found != "" {
+		return found
+	}
+	if err != nil {
+		return "new_directory"
+	}
+	return ""
 }
 
 func drainFanotify(fd int, buf []byte, events map[string]fanEvent, childRoot int, absRepo string) (reason string) {

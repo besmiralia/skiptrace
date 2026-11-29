@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -34,6 +35,33 @@ func TestParseFanotifyBufOverflow(t *testing.T) {
 	}
 }
 
+func TestClassifyDirEventAndUnmarkedBackstop(t *testing.T) {
+	if got := classifyDirEvent(unix.IN_CREATE, 1, "brandnew.txt", nil, nil); got != "" {
+		t.Fatalf("new file in a marked directory: %q", got)
+	}
+	if got := classifyDirEvent(unix.IN_CREATE|unix.IN_ISDIR, 1, "newdir", nil, nil); got != "new_directory" {
+		t.Fatalf("mkdir: %q", got)
+	}
+	if got := classifyDirEvent(unix.IN_Q_OVERFLOW, 1, "", nil, nil); got != "inotify_overflow" {
+		t.Fatalf("overflow: %q", got)
+	}
+	root := t.TempDir()
+	id, err := dirIDOf(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := map[dirID]struct{}{id: {}}
+	if got := unmarkedDirectory(root, marked); got != "" {
+		t.Fatalf("marked root: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "newdir", "nested"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := unmarkedDirectory(root, marked); got != "new_directory" {
+		t.Fatalf("nested new directory: %q", got)
+	}
+}
+
 func TestFanotifyNewFileAfterWalkNotSilentlyComplete(t *testing.T) {
 	m := fanotifyMarkMask(true)
 	if m&unix.FAN_EVENT_ON_CHILD == 0 {
@@ -45,6 +73,175 @@ func TestFanotifyNewFileAfterWalkNotSilentlyComplete(t *testing.T) {
 	if fanotifyMarkMask(false)&unix.FAN_EVENT_ON_CHILD != 0 {
 		t.Fatal("FAN_EVENT_ON_CHILD belongs on directory marks")
 	}
+}
+
+// TestFanotifyNewNestedDirectoryNotSilentlyComplete runs the helper.
+// During the child it creates a directory, opens a file inside it, and opens
+// a file in a further nested directory, while also opening a file that
+// existed at mark time so the trace is not empty.
+// FAN_EVENT_ON_CHILD covers only immediate children of directories that were
+// marked. A mask-bit check does not catch this.
+func TestFanotifyNewNestedDirectoryNotSilentlyComplete(t *testing.T) {
+	repo := t.TempDir()
+	existing := filepath.Join(repo, "existing.txt")
+	if err := os.WriteFile(existing, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the opens in the shell and stay alive so /proc/<pid>/stat is still
+	// readable when the event is parsed. A short-lived cat makes the pid
+	// vanish, the helper fail closed with unattributed_pid, and this test
+	// would pass without ever showing the missing nested open.
+	script := `
+set -eu
+repo=$1
+exec 3<"$repo/existing.txt"
+mkdir "$repo/newdir"
+echo data > "$repo/newdir/file.txt"
+mkdir "$repo/newdir/nested"
+echo data > "$repo/newdir/nested/deep.txt"
+exec 4<"$repo/newdir/file.txt"
+exec 5<"$repo/newdir/nested/deep.txt"
+sleep 0.5
+`
+	fr := linuxFanotifyObserve([]string{"/bin/sh", "-c", script, "sh", repo}, repo)
+	if fr.Reason == "fanotify_init" || fr.Reason == "fanotify_mark" {
+		t.Skipf("fanotify did not run (%s); this test needs CAP_SYS_ADMIN", fr.Reason)
+	}
+	if !fanotifyHasRel(fr.Events, repo, "existing.txt") {
+		t.Fatalf("pre-existing open missing; trace would be empty and cannot show the hole: complete=%v reason=%q events=%v", fr.Complete, fr.Reason, fr.Events)
+	}
+	sawNew := fanotifyHasRel(fr.Events, repo, "newdir/file.txt")
+	sawDeep := fanotifyHasRel(fr.Events, repo, "newdir/nested/deep.txt")
+	t.Logf("complete=%v reason=%q new=%v deep=%v events=%v", fr.Complete, fr.Reason, sawNew, sawDeep, fr.Events)
+	if !fr.Complete {
+		if fr.Reason != "new_directory" {
+			t.Fatalf("reason=%q events=%v; a missed open under a new directory must be incomplete (new_directory), not a silent complete trace", fr.Reason, fr.Events)
+		}
+		return
+	}
+	if !sawNew || !sawDeep {
+		t.Fatalf("complete observation missed files under a directory created during the run: newdir/file.txt=%v nested=%v events=%v", sawNew, sawDeep, fr.Events)
+	}
+}
+
+// A directory created, used, and removed before the helper returns must not
+// leave a complete trace: a post-walk alone no longer sees the directory.
+func TestFanotifyRemovedNewDirectoryNotSilentlyComplete(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "existing.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+set -eu
+repo=$1
+exec 3<"$repo/existing.txt"
+mkdir "$repo/gone"
+echo data > "$repo/gone/file.txt"
+exec 4<"$repo/gone/file.txt"
+exec 4<&-
+rm "$repo/gone/file.txt"
+rmdir "$repo/gone"
+sleep 0.5
+`
+	fr := linuxFanotifyObserve([]string{"/bin/sh", "-c", script, "sh", repo}, repo)
+	if fr.Reason == "fanotify_init" || fr.Reason == "fanotify_mark" {
+		t.Skipf("fanotify did not run (%s); this test needs CAP_SYS_ADMIN", fr.Reason)
+	}
+	if !fanotifyHasRel(fr.Events, repo, "existing.txt") {
+		t.Fatalf("pre-existing open missing: complete=%v reason=%q events=%v", fr.Complete, fr.Reason, fr.Events)
+	}
+	t.Logf("complete=%v reason=%q gone=%v events=%v", fr.Complete, fr.Reason, fanotifyHasRel(fr.Events, repo, "gone/file.txt"), fr.Events)
+	if !fr.Complete {
+		if fr.Reason != "new_directory" {
+			t.Fatalf("reason=%q events=%v; a directory created and removed during the run must be incomplete (new_directory)", fr.Reason, fr.Events)
+		}
+		return
+	}
+	if !fanotifyHasRel(fr.Events, repo, "gone/file.txt") {
+		t.Fatalf("complete observation missed a file under a directory that was created and removed during the run: events=%v", fr.Events)
+	}
+}
+
+// A directory moved in from outside the repository is not an inode we marked.
+// Opens inside it must not be a complete trace.
+func TestFanotifyMovedInDirectoryNotSilentlyComplete(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "existing.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	script := `
+set -eu
+repo=$1
+outside=$2
+mkdir "$outside/incoming"
+echo data > "$outside/incoming/file.txt"
+exec 3<"$repo/existing.txt"
+mv "$outside/incoming" "$repo/movedin"
+exec 4<"$repo/movedin/file.txt"
+sleep 0.5
+`
+	fr := linuxFanotifyObserve([]string{"/bin/sh", "-c", script, "sh", repo, outside}, repo)
+	if fr.Reason == "fanotify_init" || fr.Reason == "fanotify_mark" {
+		t.Skipf("fanotify did not run (%s); this test needs CAP_SYS_ADMIN", fr.Reason)
+	}
+	if !fanotifyHasRel(fr.Events, repo, "existing.txt") {
+		t.Fatalf("pre-existing open missing: complete=%v reason=%q events=%v", fr.Complete, fr.Reason, fr.Events)
+	}
+	if !fr.Complete {
+		if fr.Reason != "new_directory" {
+			t.Fatalf("reason=%q events=%v; a directory moved into the repo must be incomplete (new_directory)", fr.Reason, fr.Events)
+		}
+		return
+	}
+	if !fanotifyHasRel(fr.Events, repo, "movedin/file.txt") {
+		t.Fatalf("complete observation missed a file under a directory moved in during the run: events=%v", fr.Events)
+	}
+}
+
+// A new file in a directory that was marked before the child starts is an
+// immediate child. That open must still be observed and the run stays complete.
+func TestFanotifyNewFileInMarkedDirectoryStillComplete(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "existing.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+set -eu
+repo=$1
+exec 3<"$repo/existing.txt"
+echo data > "$repo/brandnew.txt"
+exec 4<"$repo/brandnew.txt"
+sleep 0.5
+`
+	fr := linuxFanotifyObserve([]string{"/bin/sh", "-c", script, "sh", repo}, repo)
+	if fr.Reason == "fanotify_init" || fr.Reason == "fanotify_mark" {
+		t.Skipf("fanotify did not run (%s); this test needs CAP_SYS_ADMIN", fr.Reason)
+	}
+	if !fr.Complete {
+		t.Fatalf("new file in a pre-marked directory must stay complete, reason=%q events=%v", fr.Reason, fr.Events)
+	}
+	if !fanotifyHasRel(fr.Events, repo, "existing.txt") || !fanotifyHasRel(fr.Events, repo, "brandnew.txt") {
+		t.Fatalf("missing opens: events=%v", fr.Events)
+	}
+}
+
+func fanotifyHasRel(events []fanEvent, repo, rel string) bool {
+	want := filepath.Clean(rel)
+	repo = filepath.Clean(repo)
+	realRepo, realErr := filepath.EvalSymlinks(repo)
+	for _, e := range events {
+		p := strings.TrimSuffix(filepath.Clean(e.Path), " (deleted)")
+		if r, err := filepath.Rel(repo, p); err == nil && filepath.Clean(r) == want {
+			return true
+		}
+		if realErr == nil {
+			if r, err := filepath.Rel(realRepo, p); err == nil && filepath.Clean(r) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestPathWithinRepoRejectsSibling(t *testing.T) {
