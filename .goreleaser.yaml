@@ -7,8 +7,9 @@ project_name: skiptrace
 
 git:
   # The Actions ref. A push to main moves it, and it is not a version.
+  # Entries are exact tag names. Git also uses them as describe globs.
   ignore_tags:
-    - ^latest$
+    - latest
 
 builds:
   - id: skiptrace
