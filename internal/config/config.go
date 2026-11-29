@@ -1,69 +1,71 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/besmiralia/skiptrace/internal/model"
 )
 
 type Config struct {
-	Version int    `yaml:"version"`
-	Store   Store  `yaml:"store"`
-	Tests   string `yaml:"tests"` // path to explicit tests file (required)
-	Observer ObserverCfg `yaml:"observer"`
-	Env     EnvCfg `yaml:"env"`
-	Flaky   FlakyCfg `yaml:"flaky"`
-	GC      GCCfg `yaml:"gc"`
-	Jobs    int    `yaml:"jobs"`
-	Ignore  []string `yaml:"ignore"`
-	Outputs  []string    `yaml:"outputs"`
-	Overhead OverheadCfg `yaml:"overhead"`
+	Version    int           `json:"version"`
+	Store      Store         `json:"store"`
+	Tests      string        `json:"tests"` // path to explicit tests file (required)
+	Observer   ObserverCfg   `json:"observer"`
+	Env        EnvCfg        `json:"env"`
+	Flaky      FlakyCfg      `json:"flaky"`
+	GC         GCCfg         `json:"gc"`
+	Jobs       int           `json:"jobs"`
+	Ignore     []string      `json:"ignore"`
+	Outputs    []string      `json:"outputs"`
+	Overhead   OverheadCfg   `json:"overhead"`
+	AlwaysRun  []string      `json:"always_run"`
+	AlwaysSkip []string      `json:"always_skip"`
 }
 
 type OverheadCfg struct {
-	MaxPrepare string  `yaml:"max_prepare"`
-	MaxRatio   float64 `yaml:"max_ratio"`
-	OnExceed   string  `yaml:"on_exceed"`
+	MaxPrepare string  `json:"max_prepare"`
+	MaxRatio   float64 `json:"max_ratio"`
+	OnExceed   string  `json:"on_exceed"`
 }
 
 type Store struct {
-	Path string `yaml:"path"`
+	Path string `json:"path"`
 }
 
 type ObserverCfg struct {
-	Kind       string `yaml:"kind"` // auto, fanotify-helper, strace, fake
-	HelperPath string `yaml:"helper_path"`
-	StracePath string `yaml:"strace_path"`
+	Kind       string `json:"kind"`
+	HelperPath string `json:"helper_path"`
+	StracePath string `json:"strace_path"`
 }
 
 type EnvCfg struct {
-	Exclude []string `yaml:"exclude"`
-	Redact  []string `yaml:"redact"`
+	Exclude []string `json:"exclude"`
+	Redact  []string `json:"redact"`
 }
 
 type FlakyCfg struct {
-	Window int `yaml:"window"`
+	Window int `json:"window"`
 }
 
 type GCCfg struct {
-	KeepPerCommand int    `yaml:"keep_per_command"`
-	KeepInputSets  int    `yaml:"keep_input_sets"`
-	MaxAge         string `yaml:"max_age"`
+	KeepPerCommand int    `json:"keep_per_command"`
+	KeepInputSets  int    `json:"keep_input_sets"`
+	MaxAge         string `json:"max_age"`
 }
 
 type TestsFile struct {
-	Commands []model.Command `yaml:"commands"`
+	Commands []model.Command `json:"commands"`
 }
 
 func Default() *Config {
 	return &Config{
 		Version: 1,
-		Tests:   "tests.yaml",
+		Tests:   "tests.json",
 		Observer: ObserverCfg{
 			Kind:       "auto",
 			HelperPath: "/usr/libexec/skiptrace/skiptrace-observer",
@@ -89,6 +91,12 @@ func Default() *Config {
 	}
 }
 
+func decodeJSON(b []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}
+
 func Load(path string) (*Config, error) {
 	cfg := Default()
 	if path == "" {
@@ -98,7 +106,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.Unmarshal(b, cfg); err != nil {
+	if err := decodeJSON(b, cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	if cfg.Version != 1 {
@@ -116,14 +124,42 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// configSearchPaths is the in-repo search order after --config and SKIPTRACE_CONFIG (section 4.5).
+// `.skiptrace.json` at the repository root is also accepted (between root skiptrace.json and .skiptrace/config.json).
+func configSearchPaths(repoRoot string) []string {
+	return []string{
+		filepath.Join(repoRoot, "skiptrace.json"),
+		filepath.Join(repoRoot, ".skiptrace.json"),
+		filepath.Join(repoRoot, ".skiptrace", "config.json"),
+	}
+}
+
+// FindConfig returns at most one config path under repoRoot or an error if multiple exist.
 func FindConfig(repoRoot string) (string, error) {
-	for _, name := range []string{"skiptrace.yaml", ".skiptrace.yaml"} {
-		p := filepath.Join(repoRoot, name)
+	var found []string
+	for _, p := range configSearchPaths(repoRoot) {
 		if _, err := os.Stat(p); err == nil {
-			return p, nil
+			found = append(found, p)
 		}
 	}
+	if len(found) > 1 {
+		return "", fmt.Errorf("multiple config files found (use --config): %s", strings.Join(found, ", "))
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
 	return "", nil
+}
+
+// ResolveConfigPath applies section 4.5 search order.
+func ResolveConfigPath(repoRoot, flagPath string) (string, error) {
+	if flagPath != "" {
+		return flagPath, nil
+	}
+	if env := os.Getenv("SKIPTRACE_CONFIG"); env != "" {
+		return env, nil
+	}
+	return FindConfig(repoRoot)
 }
 
 func LoadTests(testsPath, repoRoot string) ([]model.Command, error) {
@@ -135,7 +171,7 @@ func LoadTests(testsPath, repoRoot string) ([]model.Command, error) {
 		return nil, fmt.Errorf("read tests file %s: %w", testsPath, err)
 	}
 	var tf TestsFile
-	if err := yaml.Unmarshal(b, &tf); err != nil {
+	if err := decodeJSON(b, &tf); err != nil {
 		return nil, fmt.Errorf("parse tests file: %w", err)
 	}
 	if len(tf.Commands) == 0 {
@@ -174,8 +210,10 @@ func RepoRoot(start string) (string, error) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 			return dir, nil
 		}
-		if _, err := os.Stat(filepath.Join(dir, "skiptrace.yaml")); err == nil {
-			return dir, nil
+		for _, p := range configSearchPaths(dir) {
+			if _, err := os.Stat(p); err == nil {
+				return dir, nil
+			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -193,7 +231,6 @@ func MatchGlob(pattern, path string) bool {
 	if ok {
 		return true
 	}
-	// simple ** support
 	if strings.Contains(pattern, "**") {
 		prefix := strings.TrimSuffix(pattern, "/**")
 		return strings.HasPrefix(path, strings.TrimPrefix(prefix, "./"))

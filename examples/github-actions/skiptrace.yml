@@ -13,6 +13,6 @@ jobs:
       - run: go build -o "$GITHUB_WORKSPACE/bin/skiptrace" ./cmd/skiptrace
       - run: |
           export PATH="$GITHUB_WORKSPACE/bin:$PATH"
-          skiptrace record --config skiptrace.yaml
-          skiptrace run --config skiptrace.yaml
+          skiptrace record --config skiptrace.json
+          skiptrace run --config skiptrace.json
         working-directory: testdata/fixtures/go

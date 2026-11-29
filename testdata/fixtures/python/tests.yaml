@@ -1,8 +1,0 @@
-commands:
-  - name: py/unit
-    argv: ["python3", "-c", "from app import hello; assert hello()=='hello'"]
-    cwd: "."
-    lang: ["python"]
-    witness:
-      - tests/test_app.py
-      - app.py

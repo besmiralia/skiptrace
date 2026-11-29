@@ -79,9 +79,9 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		}
 		repoRoot = r
 	}
-	cfgPath := opts.ConfigPath
-	if cfgPath == "" {
-		cfgPath, _ = config.FindConfig(repoRoot)
+	cfgPath, err := config.ResolveConfigPath(repoRoot, opts.ConfigPath)
+	if err != nil {
+		return nil, err
 	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {

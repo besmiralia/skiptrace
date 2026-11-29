@@ -26,7 +26,7 @@ func TestFixtureJavaSkipAfterRecord(t *testing.T) {
 func runFixture(t *testing.T, lang string) {
 	root := filepath.Join("testdata", "fixtures", lang)
 	abs, _ := filepath.Abs(root)
-	cfg := filepath.Join(abs, "skiptrace.yaml")
+	cfg := filepath.Join(abs, "skiptrace.json")
 
 	ctx := context.Background()
 	_, err := engine.Run(ctx, engine.Options{
@@ -57,7 +57,7 @@ func runFixture(t *testing.T, lang string) {
 func TestIncompleteObserverNeverSkips(t *testing.T) {
 	root := filepath.Join("testdata", "fixtures", "go")
 	abs, _ := filepath.Abs(root)
-	cfg := filepath.Join(abs, "skiptrace.yaml")
+	cfg := filepath.Join(abs, "skiptrace.json")
 	ctx := context.Background()
 	// record with fake
 	_, _ = engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: abs, Observer: "fake", Mode: "record"})
@@ -79,7 +79,7 @@ func TestStraceIntegration(t *testing.T) {
 	}
 	root := filepath.Join("testdata", "fixtures", "go")
 	abs, _ := filepath.Abs(root)
-	cfg := filepath.Join(abs, "skiptrace.yaml")
+	cfg := filepath.Join(abs, "skiptrace.json")
 	ctx := context.Background()
 	_, err := engine.Run(ctx, engine.Options{ConfigPath: cfg, RepoRoot: abs, Observer: "strace", Mode: "record"})
 	if err != nil {

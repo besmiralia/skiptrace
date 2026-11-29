@@ -20,10 +20,10 @@ Besmir decided these. The spec treats them as fixed.
 | L7 | v1 scope: core engine, CLI, and working CI examples for Go, Python, and Java, with fixture projects for each language and an air-gap-friendly GitHub Actions workflow. |
 | R1 | Overhead budget (section 1.5). Preparation must not cost more than the tests it might skip. If it would, skiptrace stops planning and runs every command. |
 | R2 | Branch switching (section 3.15). Records are not partitioned by branch. One local store is shared across branches and worktrees of the same repository. GC keeps distinct input sets so switching back still hits. |
-| R3 | **Out of v1 scope:** zero-config auto-discovery (`go list`, pytest collect, Maven module parse). v1 requires `skiptrace.yaml` plus an explicit `tests.yaml` (or path named in config). |
-| R4 | **Closed for v1:** config file is `skiptrace.yaml` at the repository root. Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
+| R3 | **Out of v1 scope:** zero-config auto-discovery (`go list`, pytest collect, Maven module parse). v1 requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). |
+| R4 | **Closed for v1:** config file is JSON `skiptrace.json` at the repository root (see section 4.5 search order). Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
-Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s`, configurable via `skiptrace.yaml` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
+Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s`, configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
 
 ## Contents
 
@@ -132,13 +132,14 @@ The guarantee is fail-open. skiptrace cannot prove in advance that planning is c
 
 Preparation is everything before the first test command starts, plus any planning that continues after that: config load, explicit tests file load (no auto-discovery in v1), store open and record listing, input hashing, and the observer probe when at least one command must run. It does not include the tests themselves. It is **not** a test-command timeout and not the helper `flush_timeout` or runner `kill_grace`.
 
-**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in `skiptrace.yaml` (for example `30s` or `120s`) and, if needed, `overhead.max_ratio`. Example:
+**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in `skiptrace.json` (for example `30s` or `120s`) and, if needed, `overhead.max_ratio`. Example:
 
-```yaml
-overhead:
-  max_prepare: 120s
-  max_ratio: 0.10
-  on_exceed: run-all
+```json
+"overhead": {
+  "max_prepare": "120s",
+  "max_ratio": 0.10,
+  "on_exceed": "run-all"
+}
 ```
 
 ```
@@ -165,7 +166,7 @@ Rules:
 
 `max_prepare` is the hard cap for a cold or unknown suite, so hashing a large tree cannot run for minutes before tiny tests would have finished.
 
-**Q23 closed:** default `5s` preparation cap, configurable in YAML and via `--overhead-budget`; large repos may raise it. Fail-open `run-all` on exceed.
+**Q23 closed:** default `5s` preparation cap, configurable in `skiptrace.json` and via `--overhead-budget`; large repos may raise it. Fail-open `run-all` on exceed.
 
 ---
 
@@ -914,8 +915,9 @@ Search order. The first file that exists is used. If more than one of the in-rep
 1. `--config PATH`
 2. `SKIPTRACE_CONFIG`
 3. `<repo>/skiptrace.json` (the file to commit; recommended)
-4. `<repo>/.skiptrace/config.json` (still accepted)
-5. none: built-in defaults, and commands come from expansion (section 5.2)
+4. `<repo>/.skiptrace.json` (accepted alternate)
+5. `<repo>/.skiptrace/config.json` (still accepted)
+6. none: built-in defaults (v1 still requires an explicit tests file path when using a config)
 
 `skiptrace.json` at the repository root is the low-friction default. It is visible in the tree, it does not require a `.skiptrace/` directory, and it is the only file an adopting repository has to add.
 
@@ -1552,7 +1554,7 @@ Decisions L1 to L7 are settled and not repeated here. Each question below has a 
 20. **Q20. Retention.** Default: 8 newest records per command and up to 8 distinct input-set digests per command, at most 30 days (`gc.max_age = 720h`), with a weekly `skiptrace store gc` job.
 21. **Q21. Architectures.** Default: `linux/amd64` and `linux/arm64`.
 22. **Q22. Release signing for air-gapped use.** Default: `cosign sign-blob` with a KMS or HSM key and no transparency log, plus `rpmsign` for RPMs. Alternative: GPG only.
-23. **Q23. Overhead budget — closed.** Default: fail-open as in section 1.5. `max_prepare` `5s` (preparation only), `max_ratio` `0.10`, `on_exceed` `run-all`. Configurable in `skiptrace.yaml` and via `--overhead-budget` / `--no-overhead-budget` on `run` and `record`. Large repos may raise `max_prepare`.
+23. **Q23. Overhead budget — closed.** Default: fail-open as in section 1.5. `max_prepare` `5s` (preparation only), `max_ratio` `0.10`, `on_exceed` `run-all`. Configurable in `skiptrace.json` and via `--overhead-budget` / `--no-overhead-budget` on `run` and `record`. Large repos may raise `max_prepare`.
 24. **Q24. Multiple branches.** Default: no per-branch store. Shared per-repository store outside the worktree, content-addressed matching, GC keeps up to 8 distinct input sets per command plus the newest 8 records. Alternative: in-tree `.skiptrace/store` only, or `store.scope: "worktree"`. Per-branch isolation is not offered in v1.
 25. **Q25. Adoption friction.** Default: `skiptrace run` with no config and no source or build-file edits; flags injected only on the launched argv (`-count=1`, `-p no:cacheprovider`, `--no-daemon`). `skiptrace.json` is optional. Alternative: require `expand --write` so the command list is always pinned in config.
 26. **Q26. Config file and always-run / always-skip.** Default: JSON `skiptrace.json` at the repo root (`.skiptrace/config.json` still accepted; two files is an error). No YAML in v1. `always_run` and `always_skip` are command selectors by name, cwd, and test root; `always_run` also matches recorded repo input paths. `always_run` wins. `always_skip` writes no record and is ignored in CI unless `always_skip_in_ci` is true. Path-as-input exclusion stays `ignore` / `shadow.ignore`.

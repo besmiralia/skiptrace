@@ -14,27 +14,18 @@ import (
 
 func TestOverheadBudgetForcesRunAll(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "skiptrace.yaml")
-	testsPath := filepath.Join(dir, "tests.yaml")
-	_ = os.WriteFile(cfgPath, []byte(`version: 1
-tests: tests.yaml
-store:
-  path: .skiptrace/store
-overhead:
-  max_prepare: 1ns
-  max_ratio: 0.10
-  on_exceed: run-all
-observer:
-  kind: fake
-`), 0644)
+	cfgPath := filepath.Join(dir, "skiptrace.json")
+	testsPath := filepath.Join(dir, "tests.json")
+	_ = os.WriteFile(cfgPath, []byte(`{
+  "version": 1,
+  "tests": "tests.json",
+  "store": { "path": ".skiptrace/store" },
+  "overhead": { "max_prepare": "1ns", "max_ratio": 0.10, "on_exceed": "run-all" },
+  "observer": { "kind": "fake" }
+}`), 0644)
 	input := filepath.Join(dir, "input.txt")
 	_ = os.WriteFile(input, []byte("x"), 0644)
-	_ = os.WriteFile(testsPath, []byte(`commands:
-  - name: c1
-    argv: ["cat", "input.txt"]
-    cwd: "."
-    witness: ["input.txt"]
-`), 0644)
+	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":".","witness":["input.txt"]}]}`), 0644)
 
 	ctx := context.Background()
 	_, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "record"})
@@ -63,25 +54,17 @@ observer:
 
 func TestRaisedBudgetAllowsSkip(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "skiptrace.yaml")
-	testsPath := filepath.Join(dir, "tests.yaml")
-	_ = os.WriteFile(cfgPath, []byte(`version: 1
-tests: tests.yaml
-store:
-  path: .skiptrace/store
-overhead:
-  max_prepare: 1h
-  max_ratio: 100
-observer:
-  kind: fake
-`), 0644)
+	cfgPath := filepath.Join(dir, "skiptrace.json")
+	testsPath := filepath.Join(dir, "tests.json")
+	_ = os.WriteFile(cfgPath, []byte(`{
+  "version": 1,
+  "tests": "tests.json",
+  "store": { "path": ".skiptrace/store" },
+  "overhead": { "max_prepare": "1h", "max_ratio": 100 },
+  "observer": { "kind": "fake" }
+}`), 0644)
 	_ = os.WriteFile(filepath.Join(dir, "input.txt"), []byte("x"), 0644)
-	_ = os.WriteFile(testsPath, []byte(`commands:
-  - name: c1
-    argv: ["cat", "input.txt"]
-    cwd: "."
-    witness: ["input.txt"]
-`), 0644)
+	_ = os.WriteFile(testsPath, []byte(`{"commands":[{"name":"c1","argv":["cat","input.txt"],"cwd":".","witness":["input.txt"]}]}`), 0644)
 	ctx := context.Background()
 	_, _ = engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "record"})
 	res, err := engine.Run(ctx, engine.Options{ConfigPath: cfgPath, RepoRoot: dir, Observer: "fake", Mode: "run"})
@@ -99,7 +82,7 @@ observer:
 func TestComputeLimitUsesTFull(t *testing.T) {
 	cfg := config.Default()
 	oh := overhead.SettingsFromConfig(cfg, 0, false)
-	limit := oh.ComputeLimit(4, 60000, 2) // 2 known of 4, T_full 60s -> 6s but capped at 5s default
+	limit := oh.ComputeLimit(4, 60000, 2)
 	if limit != 5*time.Second {
 		t.Fatalf("want 5s cap, got %v", limit)
 	}
