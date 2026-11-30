@@ -52,18 +52,8 @@ func (b *Builder) MarkIncomplete(reason string) {
 	b.Incomplete = append(b.Incomplete, reason)
 }
 
-func (b *Builder) ignorePath(p string) bool {
-	rel, err := filepath.Rel(b.RepoRoot, p)
-	if err != nil {
-		return false
-	}
-	rel = filepath.ToSlash(rel)
-	for _, g := range b.Ignore {
-		if config.MatchGlob(g, rel) {
-			return true
-		}
-	}
-	return false
+func (b *Builder) skipPath(abs string) bool {
+	return config.SkipPath(b.RepoRoot, abs, b.Ignore, b.Outputs)
 }
 
 func (b *Builder) inRepo(p string) bool {
@@ -85,14 +75,8 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 	inputMap := map[string]model.Input{}
 
 	addFile := func(abs string) error {
-		if !b.inRepo(abs) || b.ignorePath(abs) {
+		if !b.inRepo(abs) || b.skipPath(abs) {
 			return nil
-		}
-		for _, g := range b.Outputs {
-			rel, _ := filepath.Rel(b.RepoRoot, abs)
-			if config.MatchGlob(g, filepath.ToSlash(rel)) {
-				return nil
-			}
 		}
 		val, mode, err := hash.FileContent(abs)
 		if err != nil {
@@ -105,12 +89,10 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 		key := "file:" + repoRel(b.RepoRoot, abs)
 		inputMap[key] = model.Input{Kind: "file", Path: repoRel(b.RepoRoot, abs), Value: val, Mode: mode}
 		for _, d := range hash.AncestorDirs(abs, b.RepoRoot) {
-			if b.ignorePath(d) {
+			if b.skipPath(d) {
 				continue
 			}
-			listing, err := hash.DirListing(d, func(rel string) bool {
-				return b.ignorePath(filepath.Join(b.RepoRoot, rel))
-			})
+			listing, err := hash.DirListing(d, b.skipPath)
 			if err != nil {
 				return err
 			}
@@ -125,10 +107,10 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 	}
 
 	addDir := func(abs string) error {
-		if !b.inRepo(abs) {
+		if !b.inRepo(abs) || b.skipPath(abs) {
 			return nil
 		}
-		listing, err := hash.DirListing(abs, nil)
+		listing, err := hash.DirListing(abs, b.skipPath)
 		if err != nil {
 			return err
 		}
@@ -233,21 +215,11 @@ func (b *Builder) Build(cmd model.Command, env map[string]string, exitCode int, 
 }
 
 func FirstMismatch(repoRoot string, cfg *config.Config, recorded []model.Input) (*model.Mismatch, error) {
-	ignore := func(abs string) bool {
-		rel, err := filepath.Rel(repoRoot, abs)
-		if err != nil {
-			return false
-		}
-		rel = filepath.ToSlash(rel)
-		for _, g := range cfg.Ignore {
-			if config.MatchGlob(g, rel) {
-				return true
-			}
-		}
-		return false
+	skip := func(abs string) bool {
+		return config.SkipPath(repoRoot, abs, cfg.Ignore, cfg.Outputs)
 	}
 	for _, in := range recorded {
-		cur, err := currentValue(repoRoot, in, ignore)
+		cur, err := currentValue(repoRoot, in, skip)
 		if err != nil {
 			return &model.Mismatch{Kind: in.Kind, Path: in.Path, Recorded: in.Value, Current: fmt.Sprintf("error: %v", err)}, nil
 		}
@@ -258,7 +230,7 @@ func FirstMismatch(repoRoot string, cfg *config.Config, recorded []model.Input) 
 	return nil, nil
 }
 
-func currentValue(repoRoot string, in model.Input, ignore func(abs string) bool) (string, error) {
+func currentValue(repoRoot string, in model.Input, skip func(abs string) bool) (string, error) {
 	switch in.Kind {
 	case "fingerprint", "symlinks":
 		return in.Value, nil // compared externally for toolchain fp
@@ -281,9 +253,7 @@ func currentValue(repoRoot string, in model.Input, ignore func(abs string) bool)
 			v, _, err := hash.FileContent(abs)
 			return v, err
 		case "dir":
-			return hash.DirListing(abs, func(rel string) bool {
-				return ignore(filepath.Join(repoRoot, rel))
-			})
+			return hash.DirListing(abs, skip)
 		}
 	}
 	return in.Value, nil

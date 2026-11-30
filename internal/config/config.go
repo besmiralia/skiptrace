@@ -223,28 +223,89 @@ func RepoRoot(start string) (string, error) {
 	}
 }
 
-func MatchGlob(pattern, path string) bool {
-	pattern = strings.ReplaceAll(pattern, "**", "§§")
-	pattern = strings.ReplaceAll(pattern, "*", "X")
-	pattern = strings.ReplaceAll(pattern, "§§", "**")
-	ok, _ := filepath.Match(pattern, path)
-	if ok {
-		return true
+// BuiltinOutputs are tool caches skiptrace always treats as outputs, even when
+// a config replaces the default outputs list. Vite and Vitest create .vite and
+// .vite-temp while a test command is running; those names must not change the
+// parent directory listing.
+var BuiltinOutputs = []string{
+	"**/.vite/**",
+	"**/.vite-temp/**",
+}
+
+// EffectiveOutputs is the user list plus BuiltinOutputs.
+func EffectiveOutputs(user []string) []string {
+	out := make([]string, 0, len(BuiltinOutputs)+len(user))
+	out = append(out, BuiltinOutputs...)
+	out = append(out, user...)
+	return out
+}
+
+// SkipPath reports whether abs, relative to repoRoot, matches an ignore or output glob.
+func SkipPath(repoRoot, abs string, ignore, outputs []string) bool {
+	rel, err := filepath.Rel(repoRoot, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
 	}
-	if strings.Contains(pattern, "**") {
-		prefix := strings.TrimSuffix(pattern, "/**")
-		prefix = strings.TrimPrefix(prefix, "./")
-		// "pkg/**" must not match "pkg-other". A bare prefix compare does.
-		if prefix == "" {
+	rel = filepath.ToSlash(rel)
+	for _, g := range ignore {
+		if MatchGlob(g, rel) {
 			return true
 		}
-		if strings.Contains(prefix, "**") {
-			return false
-		}
-		if path == prefix {
+	}
+	for _, g := range EffectiveOutputs(outputs) {
+		if MatchGlob(g, rel) {
 			return true
 		}
-		return strings.HasPrefix(path, prefix+"/")
 	}
 	return false
+}
+
+// MatchGlob matches path globs. ** is a whole path segment and matches any
+// number of segments, including none. A pattern ending in /** also matches
+// the directory itself. * does not cross /.
+func MatchGlob(pattern, path string) bool {
+	pattern = strings.TrimPrefix(pattern, "./")
+	path = strings.TrimPrefix(path, "./")
+	if strings.HasSuffix(pattern, "/**") {
+		base := strings.TrimSuffix(pattern, "/**")
+		if path == base {
+			return true
+		}
+	}
+	return matchSegments(splitGlob(pattern), splitGlob(path))
+}
+
+func splitGlob(p string) []string {
+	if p == "" || p == "." {
+		return nil
+	}
+	return strings.Split(p, "/")
+}
+
+func matchSegments(pat, path []string) bool {
+	for {
+		if len(pat) == 0 {
+			return len(path) == 0
+		}
+		if pat[0] == "**" {
+			if len(pat) == 1 {
+				return true
+			}
+			for i := 0; i <= len(path); i++ {
+				if matchSegments(pat[1:], path[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(path) == 0 {
+			return false
+		}
+		ok, err := filepath.Match(pat[0], path[0])
+		if err != nil || !ok {
+			return false
+		}
+		pat = pat[1:]
+		path = path[1:]
+	}
 }
