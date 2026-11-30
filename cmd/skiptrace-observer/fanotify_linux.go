@@ -94,10 +94,10 @@ func linuxFanotifyObserve(argv []string, repo string) fanResult {
 	done := make(chan struct{})
 	var childStdout, childStderr bytes.Buffer
 	go func() {
-		io.Copy(&childStdout, stdoutPipe)
+		io.Copy(io.MultiWriter(&childStdout, os.Stdout), stdoutPipe)
 	}()
 	go func() {
-		io.Copy(&childStderr, stderrPipe)
+		io.Copy(io.MultiWriter(&childStderr, os.Stderr), stderrPipe)
 	}()
 	go func() {
 		_ = cmd.Wait()
@@ -216,12 +216,12 @@ func runChildPipes(argv []string) (stdout, stderr []byte, code int, err error) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(&outB, stdoutR)
+		_, _ = io.Copy(io.MultiWriter(&outB, os.Stdout), stdoutR)
 		_ = stdoutR.Close()
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(&errB, stderrR)
+		_, _ = io.Copy(io.MultiWriter(&errB, os.Stderr), stderrR)
 		_ = stderrR.Close()
 	}()
 	waitErr := c.Wait()

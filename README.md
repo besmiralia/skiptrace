@@ -363,7 +363,7 @@ skiptrace skips a command only when a complete observation of an earlier passing
 
 ## CI
 
-On GitHub Actions, one step installs a release, installs `strace` when it is missing, runs `skiptrace doctor`, and caches the store. The job needs `actions: write` so that save can run. Install the toolchain in an earlier step. The action runs on Linux.
+On GitHub Actions, one step installs a release, installs `strace` when it is missing, runs `skiptrace doctor`, and caches the store. The job needs `actions: write` so that save can run. Install the toolchain in an earlier step. Linux traces the command. Any other OS runs a `run` script as itself.
 
 ```yaml
 name: tests
@@ -384,6 +384,18 @@ jobs:
 
       - uses: besmiralia/skiptrace@latest
         with:
+          run: pnpm run test:web
+          working-directory: apps/web
+          overhead-budget: 120s
+```
+
+`run` is one shell script. skiptrace traces `bash -lc` of that string. On a runner that is not Linux, the action runs the same string and does not try to skip. An empty `run` keeps the tests file. A `skiptrace.json` in the repository still supplies policy (ignore globs, store path); its tests path is not used when `run` is set. With no config file, the defaults are what runs.
+
+A tests file is for splitting one suite into commands that skip separately. One command means the whole suite skips or the whole suite runs.
+
+```yaml
+      - uses: besmiralia/skiptrace@latest
+        with:
           config: skiptrace.json
 ```
 
@@ -400,6 +412,8 @@ If `doctor` exits 3, the commands still run and nothing is stored, so the next j
 | input | default | meaning |
 |---|---|---|
 | `command` | `auto` | `run`, `record`, `setup`, or `auto` |
+| `run` | | Shell script, the same text as a step's `run`. Traced as `bash -lc`. Empty uses the tests file |
+| `working-directory` | | Directory for `run`, relative to the repository root |
 | `config` | | `--config`. Empty uses the search order |
 | `repo` | the workspace | `--repo` |
 | `version` | `latest` | release tag, or `latest`. Ignored when `bin` is set |

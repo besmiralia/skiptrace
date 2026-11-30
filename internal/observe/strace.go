@@ -59,8 +59,8 @@ func (s *Strace) Run(ctx context.Context, cmd []string, dir string, env []string
 	c.Env = env
 	c.ExtraFiles = []*os.File{pw}
 	var stdout, stderr bytes.Buffer
-	c.Stdout = &stdout
-	c.Stderr = &stderr
+	c.Stdout = io.MultiWriter(os.Stdout, &stdout)
+	c.Stderr = io.MultiWriter(os.Stderr, &stderr)
 
 	parser := newStraceParser(dir)
 	var events []model.Event

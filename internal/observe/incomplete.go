@@ -2,6 +2,8 @@ package observe
 
 import (
 	"context"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -31,8 +33,8 @@ func (n *Incomplete) Run(ctx context.Context, cmd []string, dir string, env []st
 	c.Dir = dir
 	c.Env = env
 	var stdout, stderr strings.Builder
-	c.Stdout = &stdout
-	c.Stderr = &stderr
+	c.Stdout = io.MultiWriter(os.Stdout, &stdout)
+	c.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	err := c.Run()
 	exitCode := 0
 	if err != nil {

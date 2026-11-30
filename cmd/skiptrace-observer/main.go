@@ -86,11 +86,13 @@ func runSubcommand() {
 		os.Exit(2)
 	}
 	auditLog(fmt.Sprintf("start uid=%d version=%s commit=%s", os.Getuid(), version, commit))
-	childOut, childErr, eventLines, exitCode := observeAndRun(parts, repo)
-	if len(childOut) > 0 {
-		_, _ = os.Stdout.Write(childOut)
+	_, childErr, eventLines, exitCode := observeAndRun(parts, repo)
+	if len(childErr) > 0 && childErr[len(childErr)-1] != '\n' {
+		_, _ = os.Stderr.Write([]byte("\n"))
 	}
-	writeChildThenEvents(os.Stderr, childErr, eventLines)
+	for _, e := range eventLines {
+		fmt.Fprintln(os.Stderr, e)
+	}
 	auditLog("stop")
 	os.Exit(exitCode)
 }
