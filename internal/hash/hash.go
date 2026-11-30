@@ -44,7 +44,11 @@ type DirEntry struct {
 	Target string
 }
 
-func DirListing(dir string, ignore func(rel string) bool) (string, error) {
+// DirListing hashes the immediate children of dir. skip, when non-nil, drops a
+// child whose absolute path should not affect the listing. Callers use it for
+// ignore and output paths so a cache directory created during a command does
+// not change the parent listing.
+func DirListing(dir string, skip func(abs string) bool) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -55,8 +59,8 @@ func DirListing(dir string, ignore func(rel string) bool) (string, error) {
 	var list []DirEntry
 	for _, e := range entries {
 		name := e.Name()
-		rel := filepath.Join(filepath.Base(dir), name)
-		if ignore != nil && ignore(rel) {
+		child := filepath.Join(dir, name)
+		if skip != nil && skip(child) {
 			continue
 		}
 		de := DirEntry{Name: name}

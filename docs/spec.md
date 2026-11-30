@@ -890,7 +890,8 @@ Rules:
 - `argv` is copied from the tests file and run directly, without a shell and without injected flags. skiptrace does not add `-count=1`.
 - `cwd` is repository-relative.
 - Unknown JSON fields are an error.
-- Glob syntax for `ignore`, `outputs`, `always_run`, and `always_skip`: `**` matches any number of path segments. A prefix such as `.git/**` matches `.git` and `.git/config`, not `.github` or `.gitignore`.
+- Glob syntax for `ignore`, `outputs`, `always_run`, and `always_skip`: `**` matches any number of path segments, including in the middle of a pattern. A prefix such as `.git/**` matches `.git` and `.git/config`, not `.github` or `.gitignore`.
+- Directory listings omit children that match `ignore` or `outputs`. `.vite/**` and `.vite-temp/**` are outputs even when the config replaces the default `outputs` list, so a Vitest cache directory created during the command does not change the `node_modules` listing.
 - `store.path` is the local directory store. There is no HTTP store in v1.
 
 #### 4.5.1 `always_run` and `always_skip`

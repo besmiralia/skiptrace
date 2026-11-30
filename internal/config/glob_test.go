@@ -21,4 +21,19 @@ func TestMatchGlobRequiresPathSeparator(t *testing.T) {
 	if !MatchGlob("pkg/**", "pkg/a.go") {
 		t.Fatal("pkg/** should match pkg/a.go")
 	}
+	if !MatchGlob("**/.vite/**", "apps/web/node_modules/.vite") {
+		t.Fatal("**/.vite/** should match the cache directory")
+	}
+	if !MatchGlob("**/.vite/**", "apps/web/node_modules/.vite/vitest/results.json") {
+		t.Fatal("**/.vite/** should match a file inside the cache")
+	}
+	if MatchGlob("**/.vite/**", "apps/web/node_modules/.vite-temp/a.mjs") {
+		t.Fatal("**/.vite/** matched .vite-temp")
+	}
+	if !MatchGlob("**/.vite-temp/**", "apps/web/node_modules/.vite-temp/a.mjs") {
+		t.Fatal("**/.vite-temp/** should match a temp file")
+	}
+	if !MatchGlob("*TOKEN*", "GITHUB_TOKEN") {
+		t.Fatal("*TOKEN* should match GITHUB_TOKEN")
+	}
 }

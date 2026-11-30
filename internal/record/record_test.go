@@ -163,3 +163,73 @@ func TestIncompleteObserverNeverStoredAsComplete(t *testing.T) {
 		t.Fatal("expected incomplete record")
 	}
 }
+
+func TestViteCacheDirsDoNotInvalidateNodeModulesListing(t *testing.T) {
+	dir := t.TempDir()
+	nm := filepath.Join(dir, "apps", "web", "node_modules")
+	pkg := filepath.Join(nm, "zustand")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(pkg, "index.js")
+	if err := os.WriteFile(src, []byte("export {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vite := filepath.Join(nm, ".vite")
+	temp := filepath.Join(nm, ".vite-temp")
+	if err := os.MkdirAll(vite, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vite, "results.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(temp, "vitest.config.ts.timestamp-1.mjs"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A config that replaces outputs must still ignore the built-in caches.
+	cfg := config.Default()
+	cfg.Outputs = []string{"dist/**"}
+	b := record.NewBuilder(dir, cfg)
+	b.AddEvents(
+		model.Event{Kind: "open", Path: src},
+		model.Event{Kind: "open", Path: filepath.Join(vite, "results.json")},
+		model.Event{Kind: "dir", Path: nm},
+	)
+	cmd := model.Command{Name: "web", Argv: []string{"pnpm", "test"}, Cwd: "apps/web"}
+	rec, err := b.Build(cmd, map[string]string{}, 0, time.Millisecond, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range rec.Inputs {
+		if strings.Contains(in.Path, ".vite") {
+			t.Fatalf("vite cache stored as an input: %+v", in)
+		}
+	}
+	if err := os.RemoveAll(vite); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(temp); err != nil {
+		t.Fatal(err)
+	}
+	m, err := record.FirstMismatch(dir, cfg, rec.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m != nil {
+		t.Fatalf("removing vite caches mismatched %s %s", m.Kind, m.Path)
+	}
+	if err := os.WriteFile(src, []byte("export { x }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err = record.FirstMismatch(dir, cfg, rec.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m == nil {
+		t.Fatal("a dependency file change must still invalidate the command")
+	}
+}

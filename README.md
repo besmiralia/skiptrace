@@ -275,7 +275,7 @@ Java with Maven, one command per module so a change in `core` does not rerun `ap
 
 `-o` is Maven's offline switch. Resolve dependencies once before relying on it. A repository with no Maven build can compile and run in one command, as the Java fixture does.
 
-Node 24. `npm test`, `pnpm test`, and `yarn test` run the `test` script in a child process, and that process stays in the trace. One entry per area keeps an untouched area skipped. Files the test opens under `node_modules` are inputs, so leave that directory out of `ignore` and `outputs`. Use a one-shot script. A watch process keeps reading after the command skiptrace is tracing has finished.
+Node 24. `npm test`, `pnpm test`, and `yarn test` run the `test` script in a child process, and that process stays in the trace. One entry per area keeps an untouched area skipped. Files the test opens under `node_modules` are inputs, so leave that directory out of `ignore` and `outputs`. Vite and Vitest cache directories (`.vite` and `.vite-temp`) are always outputs, including when a config sets its own `outputs` list. A cache directory created during the command is left out of the parent directory listing, so the next run can skip without those directories existing yet. Use a one-shot script. A watch process keeps reading after the command skiptrace is tracing has finished.
 
 ```json
 {
