@@ -4,6 +4,7 @@ package observe
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -47,8 +48,8 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 	c.Dir = dir
 	c.Env = env
 	var outBuf, errBuf strings.Builder
-	c.Stdout = &outBuf
-	c.Stderr = &errBuf
+	c.Stdout = io.MultiWriter(os.Stdout, &outBuf)
+	c.Stderr = io.MultiWriter(os.Stderr, &errBuf)
 	runErr := c.Run()
 	exitCode := 0
 	if runErr != nil {

@@ -1,13 +1,16 @@
 package observe
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/besmiralia/skiptrace/internal/model"
 )
@@ -47,15 +50,43 @@ func (h *FanotifyHelper) Run(ctx context.Context, cmd []string, dir string, env 
 	args := strings.Join(cmd, "\x00")
 	helper.Stdin = strings.NewReader(args + "\n")
 
-	var childStdout bytes.Buffer
-	var helperStderr bytes.Buffer
-	helper.Stdout = &childStdout
-	helper.Stderr = &helperStderr
-
+	stdoutPipe, err := helper.StdoutPipe()
+	if err != nil {
+		return nil, 1, nil, nil, false, []string{"helper_start"}, err
+	}
+	stderrPipe, err := helper.StderrPipe()
+	if err != nil {
+		return nil, 1, nil, nil, false, []string{"helper_start"}, err
+	}
 	if err := helper.Start(); err != nil {
 		return nil, 1, nil, nil, false, []string{"helper_start"}, err
 	}
-	err := helper.Wait()
+
+	var childStdout bytes.Buffer
+	var helperStderr bytes.Buffer
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(io.MultiWriter(os.Stdout, &childStdout), stdoutPipe)
+	}()
+	go func() {
+		defer wg.Done()
+		sc := bufio.NewScanner(stderrPipe)
+		sc.Buffer(make([]byte, 64*1024), 10*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			helperStderr.WriteString(line)
+			helperStderr.WriteByte('\n')
+			if isHelperProtocolLine(line) {
+				continue
+			}
+			_, _ = os.Stderr.WriteString(line)
+			_, _ = os.Stderr.Write([]byte("\n"))
+		}
+	}()
+	err = helper.Wait()
+	wg.Wait()
 	exitCode := 0
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -67,6 +98,13 @@ func (h *FanotifyHelper) Run(ctx context.Context, cmd []string, dir string, env 
 
 	childErr, events, complete, incomplete := parseHelperProtocol(helperStderr.Bytes(), repoRoot)
 	return events, exitCode, childStdout.Bytes(), childErr, complete, incomplete, nil
+}
+
+func isHelperProtocolLine(line string) bool {
+	if strings.HasPrefix(line, "STEVENT") {
+		return true
+	}
+	return strings.Contains(line, stEventPrefix)
 }
 
 func parseHelperProtocol(stderr []byte, repoRoot string) (childStderr []byte, events []model.Event, complete bool, incomplete []string) {

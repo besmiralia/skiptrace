@@ -84,4 +84,28 @@ fi
 grep -q 'uses: actions/cache/restore@v6' "$action" || { echo "cache restore must be v6"; exit 1; }
 grep -q 'uses: actions/cache/save@v6' "$action" || { echo "cache save must be v6"; exit 1; }
 
+prep="$root/action/prepare-run.sh"
+plat="$root/action/platform.sh"
+got=$(SKIPTRACE_REPO_ROOT="$tmp" SKIPTRACE_RUN_SCRIPT= bash "$prep")
+[[ -z "$got" ]] || { echo "prepare empty: $got"; exit 1; }
+got=$(SKIPTRACE_REPO_ROOT="$tmp/empty" SKIPTRACE_RUN_SCRIPT='pnpm run test:web' SKIPTRACE_WORKDIR=apps/web bash "$prep")
+[[ -f "$got" ]] || { echo "prepare config missing: $got"; exit 1; }
+jq -e --arg t "bash -lc" '.tests != ""' "$got" >/dev/null
+tests=$(jq -r .tests "$got")
+jq -e --arg cwd apps/web '.commands[0].argv == ["bash","-lc","pnpm run test:web"] and .commands[0].cwd == $cwd' "$tests" >/dev/null
+printf '%s\n' '{"version":1,"tests":"tests.json","store":{"path":"custom-store"},"ignore":[".git/**"]}' > "$tmp/empty/skiptrace.json"
+got=$(SKIPTRACE_REPO_ROOT="$tmp/empty" SKIPTRACE_RUN_SCRIPT='pnpm test' bash "$prep")
+jq -e '.store.path == "custom-store" and .ignore == [".git/**"] and .tests != "tests.json"' "$got" >/dev/null
+
+outf="$tmp/platform-out"
+GITHUB_OUTPUT="$outf" RUNNER_OS=Linux SKIPTRACE_REPO_ROOT="$tmp" bash "$plat"
+grep -q 'mode=skiptrace' "$outf" || { echo "platform linux"; exit 1; }
+if GITHUB_OUTPUT="$tmp/platform-err-out" RUNNER_OS=macOS SKIPTRACE_REPO_ROOT="$tmp" bash "$plat" 2>"$tmp/platform-err"; then
+  echo "platform macos without run should fail" >&2
+  exit 1
+fi
+mark="$tmp/fell-back"
+GITHUB_OUTPUT="$tmp/platform-fb" RUNNER_OS=macOS SKIPTRACE_REPO_ROOT="$tmp" SKIPTRACE_WORKDIR=. SKIPTRACE_RUN_SCRIPT="touch '$mark'" bash "$plat"
+[[ -f "$mark" ]] || { echo "platform fallback did not run"; exit 1; }
+
 echo "action helpers ok"

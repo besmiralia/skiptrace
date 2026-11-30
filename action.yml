@@ -10,6 +10,14 @@ inputs:
       auto records on a push to the default branch and runs otherwise.
       setup installs skiptrace, runs doctor, and stops.
     default: auto
+  run:
+    description: |
+      Shell script to trace, the same text as a step's run.
+      Traced as bash -lc. Empty uses the tests file.
+    default: ""
+  working-directory:
+    description: Directory for run, relative to the repository root. Empty is the root.
+    default: ""
   config:
     description: Config file passed to --config. Empty uses skiptrace's search order, including SKIPTRACE_CONFIG.
     default: ""
@@ -53,16 +61,31 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Require Linux
+    - name: Platform
+      id: platform
       shell: bash
+      env:
+        SKIPTRACE_REPO_ROOT: ${{ inputs.repo }}
+        SKIPTRACE_RUN_SCRIPT: ${{ inputs.run }}
+        SKIPTRACE_WORKDIR: ${{ inputs.working-directory }}
+      run: bash "${{ github.action_path }}/action/platform.sh"
+
+    - name: Prepare run command
+      if: steps.platform.outputs.mode == 'skiptrace'
+      shell: bash
+      env:
+        SKIPTRACE_REPO_ROOT: ${{ inputs.repo }}
+        SKIPTRACE_RUN_SCRIPT: ${{ inputs.run }}
+        SKIPTRACE_WORKDIR: ${{ inputs.working-directory }}
+        SKIPTRACE_CONFIG_INPUT: ${{ inputs.config }}
       run: |
-        if [ "${RUNNER_OS}" != "Linux" ]; then
-          echo "skiptrace runs on Linux. This runner is ${RUNNER_OS}." >&2
-          exit 1
+        cfg=$(bash "${{ github.action_path }}/action/prepare-run.sh")
+        if [[ -n "$cfg" ]]; then
+          echo "SKIPTRACE_GENERATED_CONFIG=$cfg" >> "$GITHUB_ENV"
         fi
 
     - name: Install strace
-      if: success() && inputs.install-strace == 'true'
+      if: steps.platform.outputs.mode == 'skiptrace' && inputs.install-strace == 'true'
       shell: bash
       run: |
         if command -v strace >/dev/null 2>&1; then
@@ -72,6 +95,7 @@ runs:
 
     - name: Install skiptrace
       id: install
+      if: steps.platform.outputs.mode == 'skiptrace'
       shell: bash
       env:
         SKIPTRACE_VERSION: ${{ inputs.version }}
@@ -80,6 +104,7 @@ runs:
       run: bash "${{ github.action_path }}/action/install.sh"
 
     - name: Doctor
+      if: steps.platform.outputs.mode == 'skiptrace'
       shell: bash
       env:
         SKIPTRACE_BIN: ${{ steps.install.outputs.bin }}
@@ -89,6 +114,7 @@ runs:
 
     - name: Choose command
       id: plan
+      if: steps.platform.outputs.mode == 'skiptrace'
       shell: bash
       env:
         SKIPTRACE_COMMAND: ${{ inputs.command }}
@@ -100,7 +126,7 @@ runs:
 
     - name: Store path
       id: store
-      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: steps.platform.outputs.mode == 'skiptrace' && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       shell: bash
       env:
         REPO: ${{ inputs.repo }}
@@ -112,7 +138,7 @@ runs:
 
     - name: Cache key
       id: cache-key
-      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: steps.platform.outputs.mode == 'skiptrace' && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       shell: bash
       env:
         PREFIX: ${{ inputs.cache-key }}
@@ -120,7 +146,7 @@ runs:
         bash "${{ github.action_path }}/action/cache-key.sh" >> "$GITHUB_OUTPUT"
 
     - name: Restore skiptrace store
-      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: steps.platform.outputs.mode == 'skiptrace' && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.store.outputs.path }}
@@ -131,7 +157,7 @@ runs:
 
     - name: Fingerprint store
       id: store-before
-      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: steps.platform.outputs.mode == 'skiptrace' && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       shell: bash
       env:
         STORE: ${{ steps.store.outputs.path }}
@@ -140,7 +166,7 @@ runs:
         echo "fp=$fp" >> "$GITHUB_OUTPUT"
 
     - name: Run skiptrace
-      if: success() && steps.plan.outputs.command != 'setup'
+      if: steps.platform.outputs.mode == 'skiptrace' && steps.plan.outputs.command != 'setup'
       shell: bash
       env:
         SKIPTRACE_BIN: ${{ steps.install.outputs.bin }}
@@ -154,7 +180,7 @@ runs:
 
     - name: Decide whether to save the store
       id: cache-save
-      if: success() && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
+      if: steps.platform.outputs.mode == 'skiptrace' && steps.plan.outputs.command != 'setup' && inputs.cache == 'true'
       shell: bash
       env:
         STORE: ${{ steps.store.outputs.path }}
