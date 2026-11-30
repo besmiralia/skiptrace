@@ -272,7 +272,8 @@ func relPattern(cwd, arg string) (string, bool) {
 }
 
 // defaultPatterns are the files node --test runs when no path is given.
-// TypeScript patterns are included unless --no-experimental-strip-types is set.
+// TypeScript patterns are included unless --no-strip-types or
+// --no-experimental-strip-types is set. Node 24's name is --no-strip-types.
 // Brace forms are written out; MatchGlob has no brace expansion.
 func defaultPatterns(includeTS bool) []string {
 	exts := []string{".js", ".cjs", ".mjs"}

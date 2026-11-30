@@ -143,6 +143,14 @@ func TestNodeNoStripTypesOmitsTS(t *testing.T) {
 		{Name: "node/b.test.js", Argv: []string{"node", "--test", "--no-experimental-strip-types", "b.test.js"}, Cwd: "."},
 	}
 	assertCmds(t, got, want)
+
+	cmd.Argv = []string{"node", "--test", "--no-strip-types"}
+	got = expandCmd(t, root, cmd)
+	want = []model.Command{
+		{Name: "node/a.test.js", Argv: []string{"node", "--test", "--no-strip-types", "a.test.js"}, Cwd: "."},
+		{Name: "node/b.test.js", Argv: []string{"node", "--test", "--no-strip-types", "b.test.js"}, Cwd: "."},
+	}
+	assertCmds(t, got, want)
 }
 
 func TestNodeOneFileUnchanged(t *testing.T) {
