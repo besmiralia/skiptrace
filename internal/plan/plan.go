@@ -48,6 +48,11 @@ func Plan(cmd model.Command, st *store.Local, repoRoot string, hmacKey []byte, c
 		item.Decision = DecisionSkip
 		return item, nil
 	}
+	if cmd.ForceRun && item.Reason != "always_run" {
+		item.Decision = DecisionRun
+		item.Reason = "always_run"
+		return item, nil
+	}
 	if item.Reason == "always_run" {
 		return item, nil
 	}

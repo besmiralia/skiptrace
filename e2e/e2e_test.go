@@ -379,6 +379,170 @@ func TestIncompleteObserverAfterRecordNoSkipNoStore(t *testing.T) {
 	}
 }
 
+func goSplitModule(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeRepoFile(t, root, "go.mod", "module example.com/split\n\ngo 1.22\n")
+	writeRepoFile(t, root, "a/a.go", "package a\n\nfunc A() int { return 1 }\n")
+	writeRepoFile(t, root, "a/a_test.go", "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tif A() != 1 {\n\t\tt.Fatal()\n\t}\n}\n")
+	writeRepoFile(t, root, "b/b.go", "package b\n\nimport \"example.com/split/lib\"\n\nfunc B() int { return lib.L() }\n")
+	writeRepoFile(t, root, "b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tif B() != 2 {\n\t\tt.Fatal(B())\n\t}\n}\n")
+	writeRepoFile(t, root, "lib/lib.go", "package lib\n\nfunc L() int { return 2 }\n")
+	writeRepoFile(t, root, "skiptrace.json", `{
+  "version": 1,
+  "tests": "tests.json",
+  "store": {"path": ".skiptrace/store"},
+  "observer": {"kind": "strace"}
+}
+`)
+	writeRepoFile(t, root, "tests.json", `{
+  "commands": [
+    {"name": "go", "argv": ["go", "test", "-count=1", "./..."], "cwd": "."}
+  ]
+}
+`)
+	return root
+}
+
+func writeRepoFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runSkiptrace(t *testing.T, root, mode string) *engine.RunResult {
+	t.Helper()
+	res, err := engine.Run(context.Background(), engine.Options{
+		ConfigPath: filepath.Join(root, "skiptrace.json"),
+		RepoRoot:   root,
+		Observer:   "strace",
+		Mode:       mode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func decisions(res *engine.RunResult) map[string]bool {
+	out := map[string]bool{}
+	for _, it := range res.Items {
+		out[it.Name] = it.Skipped
+	}
+	return out
+}
+
+func TestGoPackagesSkipIndependently(t *testing.T) {
+	requireStrace(t)
+
+	t.Run("clean", func(t *testing.T) {
+		root := goSplitModule(t)
+		rec := runSkiptrace(t, root, "record")
+		got := decisions(rec)
+		if len(got) != 2 || got["go/a"] || got["go/b"] {
+			t.Fatalf("record: %+v", rec.Items)
+		}
+		for _, it := range rec.Items {
+			if !it.Recorded || !it.Passed {
+				t.Fatalf("record item: %+v", it)
+			}
+		}
+		run := runSkiptrace(t, root, "run")
+		got = decisions(run)
+		if !got["go/a"] || !got["go/b"] || len(got) != 2 {
+			t.Fatalf("clean run: %+v", run.Items)
+		}
+	})
+
+	t.Run("edit sibling", func(t *testing.T) {
+		root := goSplitModule(t)
+		runSkiptrace(t, root, "record")
+		b, err := os.ReadFile(filepath.Join(root, "a", "a.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "a", "a.go"), append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := decisions(runSkiptrace(t, root, "run"))
+		if got["go/a"] || !got["go/b"] {
+			t.Fatalf("sibling edit: %#v", got)
+		}
+	})
+
+	t.Run("edit dependency", func(t *testing.T) {
+		root := goSplitModule(t)
+		runSkiptrace(t, root, "record")
+		b, err := os.ReadFile(filepath.Join(root, "lib", "lib.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "lib", "lib.go"), append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := decisions(runSkiptrace(t, root, "run"))
+		if !got["go/a"] || got["go/b"] {
+			t.Fatalf("dependency edit: %#v", got)
+		}
+	})
+
+	t.Run("new package", func(t *testing.T) {
+		root := goSplitModule(t)
+		runSkiptrace(t, root, "record")
+		writeRepoFile(t, root, "c/c.go", "package c\n\nfunc C() int { return 1 }\n")
+		writeRepoFile(t, root, "c/c_test.go", "package c\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {\n\tif C() != 1 {\n\t\tt.Fatal()\n\t}\n}\n")
+		got := decisions(runSkiptrace(t, root, "run"))
+		if _, ok := got["go/a"]; !ok {
+			t.Fatalf("lost go/a: %#v", got)
+		}
+		if _, ok := got["go/b"]; !ok {
+			t.Fatalf("lost go/b: %#v", got)
+		}
+		skipped, ok := got["go/c"]
+		if !ok || skipped {
+			t.Fatalf("new package: %#v", got)
+		}
+	})
+
+	t.Run("always skip parent", func(t *testing.T) {
+		root := goSplitModule(t)
+		writeRepoFile(t, root, "skiptrace.json", `{
+  "version": 1,
+  "tests": "tests.json",
+  "store": {"path": ".skiptrace/store"},
+  "observer": {"kind": "strace"},
+  "always_skip": ["go"]
+}
+`)
+		res := runSkiptrace(t, root, "run")
+		if len(res.Items) != 1 || res.Items[0].Name != "go" || !res.Items[0].Skipped {
+			t.Fatalf("always_skip parent: %+v", res.Items)
+		}
+	})
+
+	t.Run("always run parent", func(t *testing.T) {
+		root := goSplitModule(t)
+		runSkiptrace(t, root, "record")
+		writeRepoFile(t, root, "skiptrace.json", `{
+  "version": 1,
+  "tests": "tests.json",
+  "store": {"path": ".skiptrace/store"},
+  "observer": {"kind": "strace"},
+  "always_run": ["go"]
+}
+`)
+		got := decisions(runSkiptrace(t, root, "run"))
+		if got["go/a"] || got["go/b"] || len(got) != 2 {
+			t.Fatalf("always_run parent: %#v", got)
+		}
+	})
+}
+
 func TestBuiltCLI(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "skiptrace")
 	out, err := exec.Command("go", "build", "-o", bin, "./cmd/skiptrace").CombinedOutput()
