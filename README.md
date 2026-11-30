@@ -403,6 +403,8 @@ A tests file is for splitting one suite into commands that skip separately. One 
 
 `command` defaults to `auto`. A push to the default branch runs `record`. Every other event runs `run`. `record` runs every command and stores what each one read. `run` reuses the cached store and executes only the commands that read something new.
 
+On GitHub Actions, `run` and `record` append to the job summary: how many commands were skipped, how many ran, and the total time. The total is time spent in skiptrace plus time spent in the commands that ran. The counts are commands. A command that runs `go test` or `pnpm test` is one command, whether or not that process skips cases of its own. The binary writes that summary, so `version` or `bin` has to be a build that includes it.
+
 The cache key starts with `cache-key` (default `skiptrace`), then the runner OS, arch, and branch. A pull request restores its own store first, then a store saved for the same OS and arch. The first job on a cold cache runs everything and fills the store. A successful command that leaves the store unchanged does not upload another copy.
 
 `command: setup` installs skiptrace, runs doctor, and stops. The step output `bin` is the binary path, for a job that calls skiptrace from its own script.

@@ -27,6 +27,9 @@ type RunResult struct {
 	PrepareMS        int64
 	BudgetMS         int64
 	OverheadExceeded bool
+	// TotalMS is wall-clock time from the start of Run until it returns.
+	// Command durations are included. Preparation and record writes are too.
+	TotalMS int64
 }
 
 type CommandResult struct {
@@ -37,6 +40,8 @@ type CommandResult struct {
 	Passed   bool
 	Recorded bool
 	ExitCode int
+	// DurationMS is how long the command process ran. It stays 0 when the command was skipped.
+	DurationMS int64
 }
 
 type Options struct {
@@ -235,6 +240,7 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		start := time.Now()
 		events, exitCode, stdout, stderr, complete, incomplete, runErr := obs.Run(ctx, cmd.Argv, cwd, childEnv, repoRoot)
 		elapsed := time.Since(start)
+		cr.DurationMS = elapsed.Milliseconds()
 		if runErr != nil {
 			cr.Passed = false
 			cr.ExitCode = 1
@@ -280,6 +286,7 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	} else {
 		rr.ExitCode = 1
 	}
+	rr.TotalMS = clock.Elapsed().Milliseconds()
 	return rr, nil
 }
 
