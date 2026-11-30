@@ -139,7 +139,7 @@ Python, split by directory:
 
 A change under `tests/api` or in a module only that command imports reruns `py/api`. `py/core` stays skipped.
 
-The finer split is one command per test file. skiptrace does not expand a glob into commands; write one entry per file.
+Eligible `pytest` and `python -m unittest discover` commands split per test file when there are two or more files. The name gains the file path: `py` and `tests/test_orders.py` become `py/tests/test_orders.py`. For unittest discovery, the import root must match the command's working directory. For example, use `discover -s tests -t .` when `tests` is a package. Suite-wide failure limits (`pytest -x` or `--maxfail`, and unittest `--failfast`), shared reports such as `--junitxml`, and unsupported options keep commands whole. You can still write one entry per file yourself:
 
 ```json
 {
@@ -260,7 +260,7 @@ The checked-in Python fixture uses the standard library runner instead of pytest
 }
 ```
 
-Java with Maven, one command per module so a change in `core` does not rerun `api`:
+Java with Maven. `mvn test` and `mvn verify` keep the reactor together. You can list individual modules explicitly if their dependencies are already available to Maven:
 
 ```json
 {
@@ -276,7 +276,9 @@ Java with Maven, one command per module so a change in `core` does not rerun `ap
 
 `-o` is Maven's offline switch. Resolve dependencies once before relying on it. A repository with no Maven build can compile and run in one command, as the Java fixture does.
 
-Node 24. `npm test`, `pnpm test`, and `yarn test` run the `test` script in a child process, and that process stays in the trace. One entry per area keeps an untouched area skipped. Files the test opens under `node_modules` are inputs, so leave that directory out of `ignore` and `outputs`. Vite and Vitest cache directories (`.vite` and `.vite-temp`) are always outputs, including when a config sets its own `outputs` list. A cache directory created during the command is left out of the parent directory listing, so the next run can skip without those directories existing yet. Use a one-shot script. A watch process keeps reading after the command skiptrace is tracing has finished.
+Eligible `gradle test` commands split by project. Bare `gradle check` stays whole because it may run verification tasks in projects that have no test sources.
+
+Node 24. `npm test`, `pnpm test`, and `yarn test` run the `test` script in a child process, and that process stays in the trace. `node --test` with two or more files becomes one command per file, including `.ts` files unless the argv passes `--no-strip-types` (Node 24) or `--no-experimental-strip-types`. `npm test --workspaces`, `pnpm -r test`, and `yarn workspaces foreach test` become one command per workspace. A single file stays one command. Files the test opens under `node_modules` are inputs, so leave that directory out of `ignore` and `outputs`. Vite and Vitest cache directories (`.vite` and `.vite-temp`) are always outputs, including when a config sets its own `outputs` list. A cache directory created during the command is left out of the parent directory listing, so the next run can skip without those directories existing yet. Use a one-shot script. A watch process keeps reading after the command skiptrace is tracing has finished, and `--watch` is not split.
 
 ```json
 {
@@ -313,11 +315,11 @@ TypeScript on Node 24 is the same command with a `.ts` file. Node strips the typ
 
 `npm test` can point at that same `node --test` script. Type stripping drops `import type` and does not open that module. Put `tsc --noEmit` in the same argv when a type-only change must rerun the command. When the tests run JavaScript that `tsc` emitted, keep `tsc` in that argv too, and list the emit directory in `outputs` (for example `dist/**`).
 
-Any other program works the same way. `argv` is whatever you already use in CI, split into one entry per area you want to skip independently: `npm test`, `cargo test -p orders`. Go is the exception above: one `go test ./...` entry is already split per package.
+Any other program works the same way. `argv` is whatever you already use in CI. Eligible Go, Python, Gradle, and Node test commands split by package, file, project, or workspace. `cargo test -p orders` and any argv the splitter does not recognize stay as written.
 
 ## Commands to force or drop
 
-`always_run` and `always_skip` are lists of globs matched against the command `name` and its `cwd`. They do not match source paths. `always_run` wins when both match. A skipped command is not executed and is not recorded, so it cannot invent a pass. A Go command is matched before it is split. `always_skip` of `go` skips that entry as one command. `always_run` of `go` runs every package it expands to, except a package whose own name matches `always_skip`. After the split, the names are `go/orders` and `go/billing`, so a pattern of `go/**` matches those packages and a pattern of `go/billing` matches one of them.
+`always_run` and `always_skip` are lists of globs matched against the command `name` and its `cwd`. They do not match source paths. `always_run` wins when both match. A skipped command is not executed and is not recorded, so it cannot invent a pass. A command is matched before it is split. `always_skip` of `go` skips that entry as one command. `always_run` of `go` runs every package it expands to, except a package whose own name matches `always_skip`. After the split, the names are `go/orders` and `go/billing`, so a pattern of `go/**` matches those packages and a pattern of `go/billing` matches one of them. The same rule applies to a Python file (`py/tests/test_orders.py`), a Gradle project (`java/core`), and a Node file or workspace.
 
 ```json
 {

@@ -543,6 +543,107 @@ func TestGoPackagesSkipIndependently(t *testing.T) {
 	})
 }
 
+func TestPythonFilesSkipIndependently(t *testing.T) {
+	requireStrace(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatal("python3 is required")
+	}
+	root := t.TempDir()
+	writeRepoFile(t, root, "data.txt", "1\n")
+	writeRepoFile(t, root, "tests/__init__.py", "")
+	writeRepoFile(t, root, "tests/test_a.py", `import pathlib
+import unittest
+
+class A(unittest.TestCase):
+    def test_a(self):
+        pathlib.Path(__file__).resolve().parents[1].joinpath("data.txt").read_bytes()
+`)
+	writeRepoFile(t, root, "tests/test_b.py", `import unittest
+
+class B(unittest.TestCase):
+    def test_b(self):
+        self.assertEqual(1, 1)
+`)
+	writeRepoFile(t, root, "skiptrace.json", `{
+  "version": 1,
+  "tests": "tests.json",
+  "store": {"path": ".skiptrace/store"},
+  "observer": {"kind": "strace"}
+}
+`)
+	writeRepoFile(t, root, "tests.json", `{
+  "commands": [
+    {"name": "py", "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-q"], "cwd": "."}
+  ]
+}
+`)
+	rec := runSkiptrace(t, root, "record")
+	got := decisions(rec)
+	if len(got) != 2 || got["py/tests/test_a.py"] || got["py/tests/test_b.py"] {
+		t.Fatalf("record: %+v", rec.Items)
+	}
+	run := runSkiptrace(t, root, "run")
+	got = decisions(run)
+	if !got["py/tests/test_a.py"] || !got["py/tests/test_b.py"] {
+		t.Fatalf("clean run: %+v", run.Items)
+	}
+	writeRepoFile(t, root, "data.txt", "2\n")
+	got = decisions(runSkiptrace(t, root, "run"))
+	if got["py/tests/test_a.py"] || !got["py/tests/test_b.py"] {
+		t.Fatalf("data edit: %#v", got)
+	}
+}
+
+func TestNodeFilesSkipIndependently(t *testing.T) {
+	requireStrace(t)
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Fatal("node is required")
+	}
+	root := t.TempDir()
+	writeRepoFile(t, root, "lib.js", "module.exports = { n: 1 };\n")
+	writeRepoFile(t, root, "test/a.test.js", `const test = require("node:test");
+const assert = require("node:assert");
+const lib = require("../lib.js");
+test("a", () => {
+  assert.strictEqual(lib.n, 1);
+});
+`)
+	writeRepoFile(t, root, "test/b.test.js", `const test = require("node:test");
+const assert = require("node:assert");
+test("b", () => {
+  assert.strictEqual(1, 1);
+});
+`)
+	writeRepoFile(t, root, "skiptrace.json", `{
+  "version": 1,
+  "tests": "tests.json",
+  "store": {"path": ".skiptrace/store"},
+  "observer": {"kind": "strace"}
+}
+`)
+	writeRepoFile(t, root, "tests.json", `{
+  "commands": [
+    {"name": "node", "argv": ["node", "--test"], "cwd": "."}
+  ]
+}
+`)
+	rec := runSkiptrace(t, root, "record")
+	got := decisions(rec)
+	if len(got) != 2 || got["node/test/a.test.js"] || got["node/test/b.test.js"] {
+		t.Fatalf("record: %+v", rec.Items)
+	}
+	run := runSkiptrace(t, root, "run")
+	got = decisions(run)
+	if !got["node/test/a.test.js"] || !got["node/test/b.test.js"] {
+		t.Fatalf("clean run: %+v", run.Items)
+	}
+	writeRepoFile(t, root, "lib.js", "module.exports = { n: 1 };\n\n")
+	got = decisions(runSkiptrace(t, root, "run"))
+	if got["node/test/a.test.js"] || !got["node/test/b.test.js"] {
+		t.Fatalf("lib edit: %#v", got)
+	}
+}
+
 func TestBuiltCLI(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "skiptrace")
 	out, err := exec.Command("go", "build", "-o", bin, "./cmd/skiptrace").CombinedOutput()

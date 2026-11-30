@@ -20,7 +20,7 @@ Besmir decided these. The spec treats them as fixed.
 | L7 | v1 scope: core engine, CLI, and working CI examples for Go, Python, and Java, with fixture projects for each language and an air-gap-friendly GitHub Actions workflow. |
 | R1 | Overhead budget (section 1.5). Preparation must not cost more than the tests it might skip. If it would, skiptrace stops planning and runs every command. |
 | R2 | Branch switching (section 3.15). Records are not partitioned by branch. One local store is shared across branches and worktrees of the same repository. GC keeps distinct input sets so switching back still hits. |
-| R3 | pytest collect and Maven module parse are out of scope. A `go test` command that selects more than one package is expanded with `go list` into one command per package (section 6.1). v1 still requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). |
+| R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). v1 still requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
 | R4 | **Closed for v1:** config file is JSON `skiptrace.json` at the repository root (see section 4.5 search order). Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
 Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s`, configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
@@ -102,7 +102,7 @@ The command-list format is skiptrace's own.
 | Recorder | `internal/record` | Turns events into a `Record`: classifies paths, applies the conservative rules in section 3.6, hashes inputs, decides completeness. |
 | Hasher | `internal/hash` | SHA-256 content hashing, directory listing hashes, and a local stat cache. |
 | Store | `internal/store` | Immutable, content-addressed record files. Backends: local directory and plain HTTP (`GET` and `PUT`, works with an Artifactory generic repository). |
-| Language support | `internal/golang` | Go package expansion (section 6.1). Toolchain fingerprints and always-inputs live in `internal/record` and `internal/envkey`. |
+| Language support | `internal/strategy`, `internal/expand`, `internal/golang`, `internal/python`, `internal/java`, `internal/node` | One strategy per language. `internal/expand` is the factory (`BuiltinFactory`). Toolchain fingerprints and always-inputs live in `internal/record` and `internal/envkey`. |
 | Doctor | `internal/doctor` | Probes the kernel, capabilities, sysctls, seccomp, and LSMs. Reports which observers work. |
 | Helper | `cmd/skiptrace-observer` | The only privileged part. Inode-marks the repository tree (`FAN_MARK_ADD`, including `FAN_EVENT_ON_CHILD` on directories) and streams attributed events to the parent. Not `FAN_MARK_MOUNT`. |
 
@@ -111,7 +111,7 @@ The command-list format is skiptrace's own.
 1. Load config (section 4.5). Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds `skiptrace.json` or `.skiptrace/`.
 2. Start the overhead clock (section 1.5). Do not probe the observer yet.
 3. Open the store (section 3.15). Merge any `--store-import` directories.
-4. Resolve the command list from the explicit tests file named by config `tests` (typically `tests.json`). A `go test` command that selects more than one package with tests is expanded into one command per package (section 6.1). That expansion adds `-count=1` when the configured argv has no `-count`. Other commands are not expanded, and their argv is not rewritten.
+4. Resolve the command list from the explicit tests file named by config `tests` (typically `tests.json`). The factory in `internal/expand` gives each command to the first language strategy that owns it (sections 6.1–6.4). A command that selects more than one unit becomes one command per unit. Go expansion adds `-count=1` when the configured argv has no `-count`. A single unit, an unknown flag, or a build file the strategy does not fully understand is left as written. A parent name that matches `always_skip` is not expanded.
 5. Apply `always_run` and `always_skip` (section 4.5.1).
 6. Plan, under the budget. For each command that might still skip, compute the command key (section 3.3) and look up candidate records. Evaluate each candidate's inputs against the current tree, rehashing only paths whose stat-cache entry is stale or that `git` reports as changed since the last plan snapshot (section 3.15.2). Mark the command `skip` or `run` with a reason. Stop hashing a command's remaining inputs once it is `run`.
 7. If the budget is exceeded, every remaining command runs, and commands already marked `skip` run too (reason `overhead_budget`). A budget miss never produces a skip.
@@ -121,7 +121,7 @@ The command-list format is skiptrace's own.
 
 ### 1.4 Non-goals for v1
 
-- Selecting a single test function inside a package. A `go test` command that names more than one package is split per package (section 6.1). There is no `skiptrace expand` subcommand.
+- Selecting a single test function inside a file or package. Eligible commands are split by package, project, workspace, or test file (sections 6.1–6.4). There is no `skiptrace expand` subcommand.
 - Entity-level dependencies. Section 6.5 specifies them as later work.
 - macOS and Windows.
 - Remote execution, sharding across machines, or a server process.
@@ -159,7 +159,7 @@ Rules:
 - The clock starts at process start. skiptrace checks it after config load, after each command is planned, and before starting the observer.
 - On exceed, every selected command that is not `always_skip` gets decision `run` and reason `overhead_budget`. Skips already planned are revoked. Commands that run under a complete observation may still be recorded, so the next run has durations and a real `T_full`.
 - v1 CLI flags on `skiptrace run` and `skiptrace record`: `--overhead-budget DUR` overrides `max_prepare`; `--no-overhead-budget` turns the cap off (default stays on).
-- pytest collect and Maven module parse are out of scope. Go package expansion (section 6.1) runs during preparation and counts toward this budget.
+- Language expansion (sections 6.1–6.4) runs during preparation and counts toward this budget. It walks the tree or reads the build file. It does not run pytest, Maven, or Gradle. `go list` is the exception, because Go packages are not a directory walk.
 - The observer is not started unless a command must run. A run that skips everything does not start fanotify, strace, or the helper, and does not pay their setup cost.
 - The JSON report adds `prepare_ms`, `budget_ms`, and `overhead_exceeded`, and keeps `saved_ms`. The text summary adds a line such as `prepare 0.4s / budget 5.0s`.
 - The budget does not cap observer overhead while tests run. That remains the section 8.6 target (fanotify-helper at most 10 percent of test wall time). v1 does not abort a command to save observer time. Stopping the observer mid-command would make the record incomplete, and the command would run next time anyway.
@@ -690,7 +690,7 @@ See Q24.
 
 ## 4. CLI interface and commands
 
-**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). `run` and `record` expand a multi-package `go test` argv (section 6.1). Other configured argv is not rewritten, and skiptrace does not inject `-count=1` into a command it did not expand. Config is JSON (`skiptrace.json` plus explicit tests file) only.
+**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). `run` and `record` expand a command that selects more than one unit (sections 6.1–6.4). skiptrace does not inject `-count=1` into a command it did not expand. Config is JSON (`skiptrace.json` plus explicit tests file) only.
 
 ### 4.1 Global flags
 
@@ -731,7 +731,7 @@ Plans and runs the selected commands, or all commands if none are named. Globs u
 
 #### Not v1 commands
 
-`exec`, `plan`, `explain`, `trace`, `audit`, `init`, `expand`, and `store` are not v1 commands (section 10). Do not implement them. Commands are listed only in the explicit tests file. skiptrace does not inject flags into that argv, except `-count=1` on the per-package commands created by Go expansion when `-count` is absent (section 6.1).
+`exec`, `plan`, `explain`, `trace`, `audit`, `init`, `expand`, and `store` are not v1 commands (section 10). Do not implement them. Commands are listed only in the explicit tests file. skiptrace does not inject flags into that argv, except `-count=1` on the per-package commands created by Go expansion when `-count` is absent (section 6.1). Python and Node expansion do not add flags. Gradle expansion replaces eligible bare `test` tasks with qualified tasks.
 
 #### `skiptrace doctor`
 
@@ -945,7 +945,7 @@ skiptrace record --config skiptrace.json
 skiptrace run --config skiptrace.json
 ```
 
-Write `skiptrace.json` and the tests file by hand. There is no `skiptrace init` and no `skiptrace expand` subcommand. `skiptrace run` does not discover Python, Java, or Node commands. A `go test` command that selects more than one package is split per package (section 6.1). Every other argv is run as written.
+Write `skiptrace.json` and the tests file by hand. There is no `skiptrace init` and no `skiptrace expand` subcommand. `skiptrace run` does not discover commands that are missing from the tests file. A command that is listed and selects more than one unit is split (sections 6.1–6.4). An argv the strategy does not recognize is run as written.
 
 What an adopting repository does not have to change:
 
@@ -1100,7 +1100,9 @@ Checksum signing and the Artifactory upload are not in this workflow. Both need 
 
 ## 6. Language-specific extensions
 
-All v1 language support is file-level (L3). Commands come from the explicit tests file. Python, Java, and Node commands are not expanded and their flags are not injected. Go package expansion is section 6.1. Section 6.5 describes entity-level work, which is not v1.
+All v1 language support is file-level (L3). Commands come from the explicit tests file. Each language is a `strategy.Strategy`. `expand.BuiltinFactory` is the only list of strategies. The first strategy whose `Applies` is true owns the command. `Applies` looks at argv only. `Expand` may walk the tree or read a build file, and it returns the original command when it is not sure. Section 6.5 describes entity-level work, which is not v1.
+
+To add a language, implement `strategy.Strategy` in a new package and pass `New()` to `BuiltinFactory`. Do not parse that language inside `internal/expand`. Names of expanded commands use `cmdsplit.ChildName`.
 
 ### 6.1 Go
 
@@ -1128,6 +1130,9 @@ Later:
 v1:
 
 - The tests file names each Python command and its argv. skiptrace does not run pytest collect and does not inject `-p no:cacheprovider`. Put that flag in argv when the command should not use the pytest cache.
+- `pytest`, `py.test`, `pytest3`, and `python -m pytest` that select a directory or more than one file become one command per test file. The name is the parent name plus the file path relative to the command's `cwd` (`py` and `tests/test_orders.py` become `py/tests/test_orders.py`). Filename patterns default to `test_*.py` and `*_test.py`. `pytest.ini`, `.pytest.ini`, `pyproject.toml` (`[tool.pytest.ini_options]`), `tox.ini` (`[pytest]`), and `setup.cfg` (`[tool:pytest]`) supply `python_files`, `testpaths`, `norecursedirs`, and `addopts` when those files parse. `--ignore` and `--ignore-glob` are honored.
+- `python -m unittest discover` becomes one command per file matching `-p` (default `test*.py`) under `-s` (default `.`) when the effective import root is the command's working directory. The root is `-t` when supplied and the start directory otherwise. With a different start directory and `-t .`, the start directory must be a package. The child argv is `python -m unittest <file>` plus the flags that are not discovery options. Discovery with Python's safe-path or isolated mode, and `python -m unittest` with no arguments, stay whole.
+- One file, zero files, a node id containing `::`, an unknown flag that might consume the next argument, and a config or `addopts` value that does not parse leave the command whole. Suite-wide failure limits also keep commands whole (`pytest -x`/`--exitfirst`/`--maxfail`, including config and environment addopts, and unittest `-f`/`--failfast`). Shared outputs and cache selection do too: `--junitxml`, `--cov`, `--lf`, `--ff`, `--nf`, `--sw`, `--doctest-modules`, `--pyargs`, `--override-ini`, and `--collect-only`.
 - Always-inputs: `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`, `pytest.ini`, `.python-version`, `requirements*.txt`, `constraints*.txt`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pdm.lock`, and every `conftest.py` from the command's directory up to the repository root (absent ones count as `absent`).
 - Rule R5 maps `.pyc` reads to sources. The CI example sets `PYTHONDONTWRITEBYTECODE=1`, so `.py` files are always opened.
 - The `python` fingerprint includes installed distributions, so installing a new version of a package changes every Python command's inputs under the helper and under strace.
@@ -1143,7 +1148,10 @@ Later:
 
 v1:
 
-- The tests file names each Java command and its argv. skiptrace does not parse `pom.xml` or Gradle settings and does not inject `--offline` or `--no-daemon`. Put `--no-daemon` in a Gradle argv when the daemon must stay off.
+- The tests file names each Java command and its argv. skiptrace does not invoke Maven or Gradle to list projects, and it does not inject `--offline` or `--no-daemon`. Put `--no-daemon` in a Gradle argv when the daemon must stay off.
+- Maven commands stay whole. A reactor can supply dependencies that are unavailable to an isolated module, and `-am` runs the requested lifecycle in dependency modules too. Users can list individual `-pl <module>` commands when their dependencies are already available.
+- Bare `gradle check` (and `gradlew check`) stays whole because verification tasks can exist in projects without test sources. `gradle test` (and `gradlew test`) whose `settings.gradle` or `settings.gradle.kts` lists projects with string `include` calls become one command per project that has test sources: `:core:test`, and `:test` for the root when it has tests. `includeBuild`, `includeFlat`, a non-literal `include`, an unparsed `projectDir`, or both settings files present leaves the command whole. A project with no `src/test` sources whose build file mentions JUnit or a `test` task also leaves the command whole, so a custom test layout is not dropped.
+- A single module is not split into test classes. The compiler reads every source, so per-class commands would not skip.
 - Gradle must run without a daemon. A daemon started by an earlier command does the work outside the observed process tree, and the helper drops its reads as unrelated. skiptrace refuses to record a Gradle command unless its argv has `--no-daemon` or `gradle.properties` sets `org.gradle.daemon=false` (incomplete reason `daemon_not_disabled`). See Q17.
 - Maven Surefire forks test JVMs as child processes, which stay in the tree.
 - Always-inputs: every `pom.xml`, `.mvn/**`, `mvnw`, `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradle/wrapper/gradle-wrapper.properties`, `gradle/libs.versions.toml`, and `**/gradle.lockfile`.
@@ -1157,7 +1165,9 @@ Later:
 
 ### 6.4 Node and TypeScript
 
-File-level, same rule as the other fixtures: the tests file names each command and skiptrace runs that argv unchanged.
+File-level. The tests file names each command. `node --test` that selects more than one file becomes one command per file. JavaScript patterns are `*.test.js`, `*-test.js`, `*_test.js`, `test-*.js`, `test.js`, and files under `test/`, including `.cjs` and `.mjs`. The same shapes for `.ts`, `.cts`, and `.mts` are included unless the argv has `--no-strip-types` (Node 24) or `--no-experimental-strip-types`. `node_modules` and dot directories are not walked. A directory positional is not expanded: Node runs that argument as a file. A glob positional is expanded. `--watch`, coverage, `--test-shard`, and `--test-reporter-destination` leave the command whole.
+
+`npm test`, `pnpm test`, and `yarn test` whose `scripts.test` is a `node --test` command are split the same way, and the child argv is `node --test <file>` so the script's own paths are not appended. A command that runs every workspace (`npm test --workspaces`, `pnpm -r test`, `yarn workspaces foreach test`) becomes one command per workspace that has a test script. Workspaces come from `package.json` `workspaces` or from `pnpm-workspace.yaml` `packages`. A glob or YAML shape this parser does not understand leaves the command whole. Yarn options outside the supported global flags keep the command whole, including options written with `=`. One file, or one workspace, stays as written.
 
 - Node 24 runs `.ts` files by stripping types, so `node --test` on a TypeScript file opens the `.ts` source. An edit to a file the command opened reruns it.
 - Type stripping erases `import type` and does not open that module. A command that must notice a type-only change includes `tsc --noEmit` in the same argv. A command that runs emitted JavaScript includes `tsc` in that same argv, and the emit directory belongs in `outputs`.
@@ -1354,7 +1364,7 @@ skiptrace/
   go.mod                        go 1.27, toolchain go1.27.4
   cmd/skiptrace/                run, record, doctor, gc, version
   cmd/skiptrace-observer/       fanotify helper; inode marks; cap_sys_admin+ep
-  internal/                     config, engine, observe, plan, record, store, doctor, hash
+  internal/                     config, engine, expand, strategy, golang, python, java, node, observe, plan, record, store, doctor, hash
   packaging/deb/postinst        setcap; fails if setcap is missing
   packaging/rpm/skiptrace.spec  %post setcap; fails closed
   testdata/fixtures/            go, python, java, node, typescript, yarn-berry, with tests.json
@@ -1376,7 +1386,7 @@ Decisions L1–L7 and the items below are closed for v1. Draft text elsewhere in
 
 **CLI:** `run`, `record`, `doctor`, `gc`, `version`. No `skiptrace init`.
 
-**Argv:** commands come from the explicit tests file. skiptrace does not inject flags into a command it runs as written. Go package expansion (section 6.1) adds `-count=1` to the per-package commands it creates when `-count` is absent.
+**Argv:** commands come from the explicit tests file. skiptrace does not inject flags into a command it runs as written. Go package expansion (section 6.1) adds `-count=1` to the per-package commands it creates when `-count` is absent. Gradle expansion uses qualified task paths. Python and Node expansion add no flags.
 
 **`always_run` / `always_skip`:** name and cwd selectors only. `always_run` wins. `always_skip` writes no record. No `always_skip_in_ci` and no always-run-by-recorded-input-path.
 
@@ -1390,7 +1400,7 @@ Section 10 is the v1 scope. This appendix is not a list of work to do.
 
 v1 is the engine, the local JSON store, `run` / `record` / `doctor` / `gc` / `version`, the strace observer, and the fanotify helper with inode marks and `cap_sys_admin+ep`. Commands come from the tests file. Config is JSON. CI uses `actions/checkout` and `actions/setup-go` at v6 and Go 1.27.x.
 
-Not in v1, and not open: `fanotify-user`, `LD_PRELOAD`, injecting flags into a command that is run as written, and the commands `init`, `exec`, `plan`, `explain`, `trace`, `audit`, `expand`, and `store`. Go package expansion adds `-count=1` only to commands it creates (section 6.1). A `fake` observer exists only when tests are built with `-tags skiptrace_fake`. Production help does not list it, and production `Select("fake")` does not observe.
+Not in v1, and not open: `fanotify-user`, `LD_PRELOAD`, injecting flags into a command that is run as written, and the commands `init`, `exec`, `plan`, `explain`, `trace`, `audit`, `expand`, and `store`. Go package expansion adds `-count=1` only to commands it creates (section 6.1). Language strategies may add the selector that names the unit they split out (for example, a Gradle task path or one test-file argument). A `fake` observer exists only when tests are built with `-tags skiptrace_fake`. Production help does not list it, and production `Select("fake")` does not observe.
 
 ## Appendix B. Sources checked
 

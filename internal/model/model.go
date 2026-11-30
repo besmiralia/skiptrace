@@ -77,7 +77,7 @@ type Command struct {
 	Argv []string `json:"argv"`
 	Cwd  string   `json:"cwd"`
 	Lang []string `json:"lang,omitempty"`
-	// ForceRun is set on commands produced by Go package expansion when the
+	// ForceRun is set on commands produced by test-command expansion when the
 	// parent command matched always_run. It is not part of the tests file.
 	ForceRun bool `json:"-"`
 }
