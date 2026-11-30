@@ -42,6 +42,13 @@ func matchAny(globs []string, name, cwd string) bool {
 	return false
 }
 
+// Always reports whether cmd matches always_run or always_skip.
+// always_run wins when both match.
+func Always(cmd model.Command, cfg *config.Config) (run, skip bool) {
+	run, skip, _ = alwaysPolicy(cmd, cfg)
+	return run, skip
+}
+
 func applyAlways(cmd model.Command, cfg *config.Config, item *Item) {
 	run, skip, reason := alwaysPolicy(cmd, cfg)
 	if skip {

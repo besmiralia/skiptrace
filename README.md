@@ -60,7 +60,7 @@ Exit 0 means every selected command passed or was skipped. Exit 1 means a comman
 
 ## The two files
 
-Commit both files. skiptrace does not discover tests, and it does not rewrite the command it runs.
+Commit both files. Python, Java, and Node commands run as written. A Go `go test` command that selects more than one package is split into one command per package. Every other command runs as written.
 
 `skiptrace.json` at the repository root:
 
@@ -158,24 +158,25 @@ The finer split is one command per test file. skiptrace does not expand a glob i
 }
 ```
 
-The same idea for Go is one command per package. Pass `-count=1` so Go's test cache does not hide the file reads skiptrace needs to see.
+Go does this from one command. `go test ./...` is expanded, with `go list`, into one command per package that has tests. Packages with no tests are left out; a package that imports them still records their source. The command name gains the package directory: `go` and `./orders` become `go/orders`, running `go test -count=1 ./orders`.
 
 ```json
 {
   "commands": [
     {
-      "name": "go/orders",
-      "argv": ["go", "test", "-count=1", "./orders"],
-      "cwd": "."
-    },
-    {
-      "name": "go/billing",
-      "argv": ["go", "test", "-count=1", "./billing"],
+      "name": "go",
+      "argv": ["go", "test", "./..."],
       "cwd": "."
     }
   ]
 }
 ```
+
+An edit under `orders`, or in a package `orders` imports, reruns `go/orders`. A package that does not import the change stays skipped. A path that names one package, such as `./orders`, is left as one command. Two paths (`./orders` and `./billing`) are split. `go test ./...` from a directory that has `go.work` and no `go.mod` is split across the modules in that workspace.
+
+`go list` runs during preparation, so a new package is picked up without editing the tests file. Adding that package directory changes the parent directory listing, which reruns the packages that recorded the parent. The new package runs as well.
+
+Expanded commands get `-count=1` when the argv has no `-count`, so Go's test cache does not hide the file reads. A command that is not split is not rewritten. `-c`, `-o`, and a profile file (`-coverprofile`, `-cpuprofile`, and the other single output paths) stay one command, because every package would write the same file. An unknown `go test` flag also stays one command.
 
 `go.mod` and `go.sum` at the repository root are recorded as inputs of every command when those files exist, so a module change reruns the list.
 
@@ -223,8 +224,8 @@ Go, when the root has `go.mod`. Download modules before the run if the tests sho
 {
   "commands": [
     {
-      "name": "go/pkg",
-      "argv": ["go", "test", "-count=1", "./pkg"],
+      "name": "go",
+      "argv": ["go", "test", "./..."],
       "cwd": "."
     }
   ]
@@ -312,11 +313,11 @@ TypeScript on Node 24 is the same command with a `.ts` file. Node strips the typ
 
 `npm test` can point at that same `node --test` script. Type stripping drops `import type` and does not open that module. Put `tsc --noEmit` in the same argv when a type-only change must rerun the command. When the tests run JavaScript that `tsc` emitted, keep `tsc` in that argv too, and list the emit directory in `outputs` (for example `dist/**`).
 
-Any other program works the same way. `argv` is whatever you already use in CI, split into one entry per area you want to skip independently: `npm test`, `cargo test -p orders`, `go test ./pkg/a`.
+Any other program works the same way. `argv` is whatever you already use in CI, split into one entry per area you want to skip independently: `npm test`, `cargo test -p orders`. Go is the exception above: one `go test ./...` entry is already split per package.
 
 ## Commands to force or drop
 
-`always_run` and `always_skip` are lists of globs matched against the command `name` and its `cwd`. They do not match source paths. `always_run` wins when both match. A skipped command is not executed and is not recorded, so it cannot invent a pass.
+`always_run` and `always_skip` are lists of globs matched against the command `name` and its `cwd`. They do not match source paths. `always_run` wins when both match. A skipped command is not executed and is not recorded, so it cannot invent a pass. A Go command is matched before it is split. `always_skip` of `go` skips that entry as one command. `always_run` of `go` runs every package it expands to, except a package whose own name matches `always_skip`. After the split, the names are `go/orders` and `go/billing`, so a pattern of `go/**` matches those packages and a pattern of `go/billing` matches one of them.
 
 ```json
 {
@@ -391,7 +392,7 @@ jobs:
 
 `run` is one shell script. skiptrace traces `bash -lc` of that string. On a runner that is not Linux, the action runs the same string and does not try to skip. An empty `run` keeps the tests file. A `skiptrace.json` in the repository still supplies policy (ignore globs, store path); its tests path is not used when `run` is set. With no config file, the defaults are what runs.
 
-A tests file is for splitting one suite into commands that skip separately. One command means the whole suite skips or the whole suite runs.
+A tests file is for splitting one suite into commands that skip separately. A Go `go test` line in that file is split per package. The `run` input is one shell script: that script skips or runs as a whole.
 
 ```yaml
       - uses: besmiralia/skiptrace@latest
@@ -403,7 +404,7 @@ A tests file is for splitting one suite into commands that skip separately. One 
 
 `command` defaults to `auto`. A push to the default branch runs `record`. Every other event runs `run`. `record` runs every command and stores what each one read. `run` reuses the cached store and executes only the commands that read something new.
 
-On GitHub Actions, `run` and `record` append to the job summary: how many commands were skipped, how many ran, and the total time. The total is time spent in skiptrace plus time spent in the commands that ran. The counts are commands. A command that runs `go test` or `pnpm test` is one command, whether or not that process skips cases of its own. The binary writes that summary, so `version` or `bin` has to be a build that includes it.
+On GitHub Actions, `run` and `record` append to the job summary: how many commands were skipped, how many ran, and the total time. The total is time spent in skiptrace plus time spent in the commands that ran. The counts are commands. A Go `go test ./...` entry counts as one command per package. A `pnpm test` command is one command, whether or not that process skips cases of its own. The binary writes that summary, so `version` or `bin` has to be a build that includes it.
 
 The cache key starts with `cache-key` (default `skiptrace`), then the runner OS, arch, and branch. A pull request restores its own store first, then a store saved for the same OS and arch. The first job on a cold cache runs everything and fills the store. A successful command that leaves the store unchanged does not upload another copy.
 

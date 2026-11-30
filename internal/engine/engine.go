@@ -12,6 +12,8 @@ import (
 
 	"github.com/besmiralia/skiptrace/internal/config"
 	"github.com/besmiralia/skiptrace/internal/envkey"
+	"github.com/besmiralia/skiptrace/internal/golang"
+	"github.com/besmiralia/skiptrace/internal/model"
 	"github.com/besmiralia/skiptrace/internal/observe"
 	"github.com/besmiralia/skiptrace/internal/overhead"
 	"github.com/besmiralia/skiptrace/internal/plan"
@@ -99,6 +101,10 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		}
 	}
 	commands, err := config.LoadTests(cfg.Tests, repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	commands, err = expandGoCommands(ctx, cfg, repoRoot, commands)
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +294,34 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	}
 	rr.TotalMS = clock.Elapsed().Milliseconds()
 	return rr, nil
+}
+
+// expandGoCommands splits a go test command that selects more than one
+// package into one command per package. A parent that matches always_skip
+// stays one command so it is not executed. A parent that matches always_run
+// marks each expanded package to run.
+func expandGoCommands(ctx context.Context, cfg *config.Config, repoRoot string, commands []model.Command) ([]model.Command, error) {
+	out := make([]model.Command, 0, len(commands))
+	for _, cmd := range commands {
+		run, skip := plan.Always(cmd, cfg)
+		if skip && !run {
+			out = append(out, cmd)
+			continue
+		}
+		parts, err := golang.Expand(ctx, repoRoot, cmd)
+		if err != nil {
+			return nil, err
+		}
+		if run {
+			for i := range parts {
+				if parts[i].Name != cmd.Name {
+					parts[i].ForceRun = true
+				}
+			}
+		}
+		out = append(out, parts...)
+	}
+	return out, nil
 }
 
 func kernelRelease() string {
