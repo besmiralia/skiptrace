@@ -108,4 +108,22 @@ mark="$tmp/fell-back"
 GITHUB_OUTPUT="$tmp/platform-fb" RUNNER_OS=macOS SKIPTRACE_REPO_ROOT="$tmp" SKIPTRACE_WORKDIR=. SKIPTRACE_RUN_SCRIPT="touch '$mark'" bash "$plat"
 [[ -f "$mark" ]] || { echo "platform fallback did not run"; exit 1; }
 
+install="$root/action/install.sh"
+fake="$tmp/bin/skiptrace"
+mkdir -p "$tmp/bin"
+printf '%s\n' '#!/usr/bin/env bash' 'echo skiptrace dev' > "$fake"
+chmod +x "$fake"
+pathfile="$tmp/gh-path"
+outf="$tmp/gh-out"
+: > "$pathfile"
+PATH="/usr/bin:/bin" GITHUB_PATH="$pathfile" GITHUB_OUTPUT="$outf" SKIPTRACE_BIN="$fake" bash "$install"
+[[ "$(cat "$pathfile")" == "$tmp/bin" ]] || { echo "install path: $(cat "$pathfile")"; exit 1; }
+grep -q "bin=$fake" "$outf" || { echo "install output"; exit 1; }
+: > "$pathfile"
+PATH="$tmp/bin:/usr/bin:/bin" GITHUB_PATH="$pathfile" GITHUB_OUTPUT="$outf" SKIPTRACE_BIN="$fake" bash "$install"
+[[ ! -s "$pathfile" ]] || { echo "install path duplicated: $(cat "$pathfile")"; exit 1; }
+: > "$pathfile"
+PATH="$tmp/bin-extra:/usr/bin:/bin" GITHUB_PATH="$pathfile" GITHUB_OUTPUT="$outf" SKIPTRACE_BIN="$fake" bash "$install"
+[[ "$(cat "$pathfile")" == "$tmp/bin" ]] || { echo "install path prefix: $(cat "$pathfile")"; exit 1; }
+
 echo "action helpers ok"
