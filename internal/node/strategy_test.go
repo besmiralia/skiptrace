@@ -639,6 +639,14 @@ func TestYarnWorkspaces(t *testing.T) {
 	assertCmds(t, got, want)
 }
 
+func TestYarnForeachOptionsStayWhole(t *testing.T) {
+	root := workspaceTree(t, false)
+	for _, option := range []string{"--include={a,b}", "--parallel=true"} {
+		cmd := model.Command{Name: "yarn", Argv: []string{"yarn", "workspaces", "foreach", option, "run", "test"}, Cwd: "."}
+		assertSame(t, expandCmd(t, root, cmd), cmd)
+	}
+}
+
 func TestYarnMissingNameDoesNotSplit(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "package.json"), `{"private":true,"workspaces":["packages/*"]}`)

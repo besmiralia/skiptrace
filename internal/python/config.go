@@ -18,7 +18,6 @@ type settings struct {
 	noRecurse   []string
 	hasRecurse  bool
 	addopts     []string
-	hasAddopts  bool
 }
 
 func (s settings) filePatterns() []string {
@@ -185,7 +184,6 @@ func settingsFromINI(m map[string]string) (settings, error) {
 			return settings{}, err
 		}
 		s.addopts = args
-		s.hasAddopts = true
 	}
 	return s, nil
 }
@@ -222,7 +220,6 @@ func settingsFromMap(m map[string]any) (settings, error) {
 			return settings{}, err
 		}
 		s.addopts = args
-		s.hasAddopts = true
 	}
 	return s, nil
 }

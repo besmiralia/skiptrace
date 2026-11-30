@@ -1,9 +1,9 @@
-// Package java splits Maven and Gradle test commands into one command per
-// module or project.
+// Package java splits Gradle test commands into one command per project.
 //
-// This strategy does not split a single module into test classes. Maven and
-// Gradle compile every source in the module, so per-class commands would not
-// skip. The unit is a Maven module or a Gradle project.
+// Maven reactor commands stay whole: selecting one module can require other
+// reactor modules, and --also-make runs the test lifecycle in those modules too.
+// Gradle projects are not split into test classes because compilation reads
+// every source in the project.
 package java
 
 import (
@@ -29,25 +29,17 @@ type javaStrategy struct{}
 
 func (javaStrategy) ID() string { return "java" }
 
-// Applies reports whether argv is a Maven or Gradle test command.
+// Applies reports whether argv is a Gradle test command.
 // It looks at argv only. A flag that later blocks a split still matches, so
 // this strategy owns the command and Expand leaves it unchanged.
 func (javaStrategy) Applies(argv []string) bool {
-	if cmd, ok := parseMaven(argv); ok && cmd.runsTests {
-		return true
-	}
-	if cmd, ok := parseGradle(argv); ok && cmd.runsTests {
-		return true
-	}
-	return false
+	cmd, ok := parseGradle(argv)
+	return ok && cmd.runsTests
 }
 
 func (javaStrategy) Expand(ctx context.Context, repoRoot string, cmd model.Command) ([]model.Command, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if parsed, ok := parseMaven(cmd.Argv); ok && parsed.runsTests {
-		return expandMaven(ctx, repoRoot, cmd, parsed)
 	}
 	if parsed, ok := parseGradle(cmd.Argv); ok && parsed.runsTests {
 		return expandGradle(ctx, repoRoot, cmd, parsed)

@@ -175,6 +175,7 @@ func TestExpandUnittestDiscoverOneFile(t *testing.T) {
 func TestExpandUnittestDiscoverTwoFiles(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root,
+		"tests/__init__.py",
 		"tests/test_a.py",
 		"tests/test_b.py",
 		"tests/testapp.py",
@@ -185,7 +186,7 @@ func TestExpandUnittestDiscoverTwoFiles(t *testing.T) {
 	)
 	got, err := New().Expand(context.Background(), root, model.Command{
 		Name: "py",
-		Argv: []string{"python3", "-m", "unittest", "discover", "-q", "-s", "tests", "-p", "test_*.py"},
+		Argv: []string{"python3", "-m", "unittest", "discover", "-q", "-s", "tests", "-t", ".", "-p", "test_*.py"},
 		Cwd:  ".",
 		Lang: []string{"python"},
 	})
@@ -207,6 +208,40 @@ func TestExpandUnittestDiscoverTwoFiles(t *testing.T) {
 		},
 	}
 	equalCommands(t, got, want)
+}
+
+func TestExpandUnittestDiscoveryPreservesImportRoot(t *testing.T) {
+	root := t.TempDir()
+	touch(t, root, "tests/__init__.py", "tests/test_a.py", "tests/test_b.py", "tests/helper.py")
+	for _, argv := range [][]string{
+		{"python3", "-m", "unittest", "discover", "-s", "tests"},
+		{"python3", "-m", "unittest", "discover", "-s", "tests", "-t", "tests"},
+		{"python3", "-P", "-m", "unittest", "discover", "-s", "tests", "-t", "."},
+	} {
+		assertUnchanged(t, root, model.Command{Name: "py", Argv: argv, Cwd: "."})
+	}
+}
+
+func TestPythonFailFastStaysWhole(t *testing.T) {
+	root := t.TempDir()
+	touch(t, root, "tests/__init__.py", "tests/test_a.py", "tests/test_b.py")
+	for _, argv := range [][]string{
+		{"pytest", "-qx", "tests"},
+		{"pytest", "--exitfirst", "tests"},
+		{"pytest", "--maxfail=2", "tests"},
+		{"pytest", "--maxfail", "2", "tests"},
+		{"python3", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-f"},
+		{"python3", "-m", "unittest", "--failfast", "tests/test_a.py", "tests/test_b.py"},
+	} {
+		assertUnchanged(t, root, model.Command{Name: "py", Argv: argv, Cwd: "."})
+	}
+	cmd := model.Command{Name: "py", Argv: []string{"pytest", "tests"}, Cwd: "."}
+	t.Run("environment addopts", func(t *testing.T) {
+		t.Setenv("PYTEST_ADDOPTS", "-q --maxfail 2")
+		assertUnchanged(t, root, cmd)
+	})
+	writeFile(t, filepath.Join(root, "pytest.ini"), "[pytest]\naddopts = -x\n")
+	assertUnchanged(t, root, cmd)
 }
 
 func TestExpandUnknownPytestFlag(t *testing.T) {
@@ -728,10 +763,10 @@ func TestExpandUnittestSelection(t *testing.T) {
 
 func TestExpandUnittestDiscoverExtras(t *testing.T) {
 	root := t.TempDir()
-	touch(t, root, "tests/test_a.py", "tests/build/test_b.py")
+	touch(t, root, "tests/__init__.py", "tests/test_a.py", "tests/build/__init__.py", "tests/build/test_b.py")
 	got, err := New().Expand(context.Background(), root, model.Command{
 		Name: "py",
-		Argv: []string{"python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"},
+		Argv: []string{"python3", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-p", "test_*.py"},
 		Cwd:  ".",
 	})
 	if err != nil {
@@ -750,14 +785,14 @@ func TestExpandUnittestDiscoverExtras(t *testing.T) {
 
 	pat := model.Command{
 		Name: "py",
-		Argv: []string{"python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_[ab].py"},
+		Argv: []string{"python3", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-p", "test_[ab].py"},
 		Cwd:  ".",
 	}
 	assertUnchanged(t, root, pat)
 
 	kept, err := New().Expand(context.Background(), root, model.Command{
 		Name: "py",
-		Argv: []string{"python3", "-m", "unittest", "discover", "-v", "--locals", "-k", "pat", "-s", "tests", "-p", "test_*.py"},
+		Argv: []string{"python3", "-m", "unittest", "discover", "-v", "--locals", "-k", "pat", "-s", "tests", "-t", ".", "-p", "test_*.py"},
 		Cwd:  ".",
 	})
 	if err != nil {

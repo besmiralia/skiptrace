@@ -131,7 +131,7 @@ func parseGradle(argv []string) (gradleCmd, bool) {
 			continue
 		}
 		if strings.HasPrefix(a, "--") {
-			key, val, hasVal := splitAssign(a, "--")
+			key, val, hasVal := strings.Cut(a, "=")
 			spec, known := gradleLong[key]
 			if !known {
 				if hasVal {
@@ -176,7 +176,7 @@ func parseGradle(argv []string) (gradleCmd, bool) {
 			p.flags = append(p.flags, a)
 			continue
 		}
-		key, val, hasVal := splitAssign(a, "-")
+		key, val, hasVal := strings.Cut(a, "=")
 		spec, known := gradleShort[key]
 		if !known {
 			p.block = true
@@ -348,6 +348,12 @@ func qualifiedDir(project string) (string, bool) {
 func expandBare(ctx context.Context, cwd string, cmd model.Command, g gradleCmd, bare []gradleTask) ([]model.Command, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	for _, task := range bare {
+		// check can run verification tasks in projects with no test sources.
+		if task.name == "check" {
+			return []model.Command{cmd}, nil
+		}
 	}
 	settingsPath, ok := findSettings(cwd, g)
 	if !ok {

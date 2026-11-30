@@ -12,6 +12,16 @@ func expandUnittest(ctx context.Context, cwd string, inv invocation) ([]string, 
 		return nil, nil, err
 	}
 	if len(inv.args) > 0 && strings.EqualFold(inv.args[0], "discover") {
+		// Discovery can add the import root even when Python's safe-path
+		// options suppress the working directory for a direct file selection.
+		if os.Getenv("PYTHONSAFEPATH") != "" {
+			return nil, nil, errLeave
+		}
+		for _, flag := range inv.prefix[1 : len(inv.prefix)-2] {
+			if flag == "-I" || flag == "-P" {
+				return nil, nil, errLeave
+			}
+		}
 		return discoverUnittest(ctx, cwd, inv.args[1:])
 	}
 	return selectUnittest(cwd, inv.args)
@@ -37,13 +47,17 @@ func discoverUnittest(ctx context.Context, cwd string, args []string) ([]string,
 		return nil, nil, errLeave
 	}
 	startAbs := absPath(cwd, spec.start)
+	topAbs := startAbs
 	if spec.topSet {
-		topAbs := absPath(cwd, spec.top)
-		// -t changes how modules are imported. Splitting is safe only when
-		// that directory is the working directory or the start directory.
-		if topAbs != filepath.Clean(cwd) && topAbs != startAbs {
-			return nil, nil, errLeave
-		}
+		topAbs = absPath(cwd, spec.top)
+	}
+	// File arguments are imported relative to cwd, while discover adds its
+	// top-level directory to sys.path. Preserve discovery if those differ.
+	if topAbs != filepath.Clean(cwd) {
+		return nil, nil, errLeave
+	}
+	if startAbs != topAbs && !regularFile(filepath.Join(startAbs, "__init__.py")) {
+		return nil, nil, errLeave
 	}
 	files, err := walkTree(ctx, cwd, startAbs,
 		func(name, _ string) bool { return !skipUnittestDir(name) },
@@ -177,7 +191,7 @@ func parseSelection(args []string) ([]string, []string, error) {
 
 func unittestBool(a string) bool {
 	switch a {
-	case "-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-b", "--buffer", "-c", "--catch", "--locals":
+	case "-v", "--verbose", "-q", "--quiet", "-b", "--buffer", "-c", "--catch", "--locals":
 		return true
 	default:
 		return false

@@ -19,7 +19,7 @@ var defaultNoRecurse = []string{
 }
 
 const (
-	shortBool  = "qvsxl"
+	shortBool  = "qvsl"
 	shortValue = "kmpocrnW"
 )
 
@@ -39,7 +39,6 @@ var pytestLong = map[string]optKind{
 	"no-header":                     optBool,
 	"no-summary":                    optBool,
 	"disable-warnings":              optBool,
-	"exitfirst":                     optBool,
 	"showlocals":                    optBool,
 	"full-trace":                    optBool,
 	"cache-clear":                   optBool,
@@ -65,7 +64,6 @@ var pytestLong = map[string]optKind{
 	"color":                   optValue,
 	"code-highlight":          optValue,
 	"pastebin":                optValue,
-	"maxfail":                 optValue,
 	"durations":               optValue,
 	"assert":                  optValue,
 	"import-mode":             optValue,
@@ -93,9 +91,11 @@ var pytestLong = map[string]optKind{
 	"strict":                  optValue,
 }
 
-// pytestBlock are options that do not run the suite, or that write one shared
-// output. Splitting them would drop that behavior, so the command stays whole.
+// pytestBlock lists options that require keeping the command whole, including
+// suite-wide failure limits, collection-only modes, and shared outputs.
 var pytestBlock = map[string]bool{
+	"exitfirst":         true,
+	"maxfail":           true,
 	"help":              true,
 	"version":           true,
 	"collect-only":      true,
@@ -153,30 +153,29 @@ func expandPytest(ctx context.Context, repoRoot, cwd string, inv invocation) ([]
 		}
 		return nil, nil, err
 	}
-	var add parsedArgs
-	if cfg.s.hasAddopts {
-		// addopts are prepended by pytest itself. Paths there would be
-		// collected again on top of a per-file argv, so the command stays whole.
-		// Flags are not copied onto children; pytest reads the config again.
-		add = parsePytestArgs(cfg.s.addopts)
-		if add.block || add.refuse || add.nodeID || len(add.paths) > 0 {
-			return nil, nil, errLeave
-		}
-	}
 	cli := parsePytestArgs(inv.args)
 	if cli.block || cli.refuse || cli.nodeID {
 		return nil, nil, errLeave
 	}
-	rawIgnore := make([]string, 0, len(add.ignores)+len(cli.ignores))
-	rawIgnore = append(rawIgnore, add.ignores...)
-	rawIgnore = append(rawIgnore, cli.ignores...)
+	envArgs, err := splitAddopts(os.Getenv("PYTEST_ADDOPTS"))
+	if err != nil {
+		return nil, nil, err
+	}
+	rawIgnore, globs := cli.ignores, cli.globs
+	for _, args := range [][]string{cfg.s.addopts, envArgs} {
+		// Pytest reads addopts again in every child. Paths or suite-wide
+		// options there would change the behavior of the per-file commands.
+		add := parsePytestArgs(args)
+		if add.block || add.refuse || add.nodeID || len(add.paths) > 0 {
+			return nil, nil, errLeave
+		}
+		rawIgnore = append(rawIgnore, add.ignores...)
+		globs = append(globs, add.globs...)
+	}
 	ignores, err := normalizeIgnores(cwd, rawIgnore)
 	if err != nil {
 		return nil, nil, err
 	}
-	globs := make([]string, 0, len(add.globs)+len(cli.globs))
-	globs = append(globs, add.globs...)
-	globs = append(globs, cli.globs...)
 
 	var roots []rootSpec
 	if len(cli.paths) == 0 {

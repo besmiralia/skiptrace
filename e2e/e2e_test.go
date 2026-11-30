@@ -550,6 +550,7 @@ func TestPythonFilesSkipIndependently(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeRepoFile(t, root, "data.txt", "1\n")
+	writeRepoFile(t, root, "tests/__init__.py", "")
 	writeRepoFile(t, root, "tests/test_a.py", `import pathlib
 import unittest
 
@@ -572,7 +573,7 @@ class B(unittest.TestCase):
 `)
 	writeRepoFile(t, root, "tests.json", `{
   "commands": [
-    {"name": "py", "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-q"], "cwd": "."}
+    {"name": "py", "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-q"], "cwd": "."}
   ]
 }
 `)

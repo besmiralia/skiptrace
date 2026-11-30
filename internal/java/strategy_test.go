@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/besmiralia/skiptrace/internal/model"
@@ -38,26 +37,6 @@ func same(t *testing.T, root string, cmd model.Command) {
 	}
 }
 
-func jarPom(packaging string) string {
-	if packaging == "" {
-		return `<project xmlns="http://maven.apache.org/POM/4.0.0"><artifactId>mod</artifactId></project>`
-	}
-	return `<project xmlns="http://maven.apache.org/POM/4.0.0"><packaging>` + packaging + `</packaging></project>`
-}
-
-func aggPom(modules []string, extra string) string {
-	var b strings.Builder
-	b.WriteString(`<project xmlns="http://maven.apache.org/POM/4.0.0">`)
-	b.WriteString("\n<packaging>pom</packaging>\n<modules>\n")
-	for _, m := range modules {
-		b.WriteString("<module>" + m + "</module>\n")
-	}
-	b.WriteString("</modules>\n")
-	b.WriteString(extra)
-	b.WriteString("</project>\n")
-	return b.String()
-}
-
 func writeTestSource(t *testing.T, dir, rel string) {
 	t.Helper()
 	writeFile(t, filepath.Join(dir, rel), "class T {}\n")
@@ -72,13 +51,6 @@ func TestID(t *testing.T) {
 func TestApplies(t *testing.T) {
 	s := New()
 	trueArgv := [][]string{
-		{"mvn", "test"},
-		{"mvn", "-B", "-q", "test"},
-		{"mvn", "verify"},
-		{"mvn", "clean", "test"},
-		{"./mvnw", "test"},
-		{"mvnw.cmd", "test"},
-		{"mvn.cmd", "-l", "out.log", "test"},
 		{"gradle", "test"},
 		{"gradle", "--no-daemon", "test"},
 		{"gradlew", "check"},
@@ -98,6 +70,8 @@ func TestApplies(t *testing.T) {
 		{"go", "test", "./..."},
 		{"node", "--test"},
 		{"npm", "test"},
+		{"mvn", "test"},
+		{"./mvnw", "verify"},
 		{"mvn", "clean"},
 		{"mvn", "package"},
 		{"mvn", "-l", "test"},
@@ -114,271 +88,16 @@ func TestApplies(t *testing.T) {
 	}
 }
 
-func TestMavenSplitsJarModules(t *testing.T) {
+func TestMavenReactorStaysWhole(t *testing.T) {
 	root := t.TempDir()
-	extra := `<profiles><profile><id>dev</id><properties><skipITs>true</skipITs></properties></profile></profiles>
-<build><plugins><plugin><configuration><module>not-a-reactor-module</module></configuration></plugin></plugins></build>`
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api"}, extra))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	lang := []string{"java"}
-	cmd := model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "-B", "-q", "test"},
-		Cwd:  ".",
-		Lang: lang,
-	}
-	got := expand(t, root, cmd)
-	want := []model.Command{
-		{Name: "java/api", Argv: []string{"mvn", "-B", "-q", "-pl", "api", "-am", "test"}, Cwd: ".", Lang: []string{"java"}},
-		{Name: "java/core", Argv: []string{"mvn", "-B", "-q", "-pl", "core", "-am", "test"}, Cwd: ".", Lang: []string{"java"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("expanded:\n got %#v\nwant %#v", got, want)
-	}
-	for _, c := range got {
-		if c.ForceRun {
-			t.Fatal("ForceRun set")
-		}
-	}
-	lang[0] = "mutated"
-	if got[0].Lang[0] != "java" || got[1].Lang[0] != "java" {
-		t.Fatalf("Lang shares the parent slice: %#v", got)
-	}
-}
-
-func TestMavenNestedModule(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"services", "api"}, ""))
-	writeFile(t, filepath.Join(root, "services", "pom.xml"), aggPom([]string{"orders"}, ""))
-	writeFile(t, filepath.Join(root, "services", "orders", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "test"},
-		Cwd:  ".",
-	})
-	want := []model.Command{
-		{Name: "java/api", Argv: []string{"mvn", "-pl", "api", "-am", "test"}, Cwd: "."},
-		{Name: "java/services/orders", Argv: []string{"mvn", "-pl", "services/orders", "-am", "test"}, Cwd: "."},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("nested:\n got %#v\nwant %#v", got, want)
-	}
-}
-
-func TestMavenProfileModulesStayWhole(t *testing.T) {
-	root := t.TempDir()
-	extra := `<profiles><profile><id>extra</id><modules><module>extra</module><module>more</module></modules></profile></profiles>`
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api"}, extra))
-	for _, dir := range []string{"core", "api", "extra", "more"} {
-		writeFile(t, filepath.Join(root, dir, "pom.xml"), jarPom("jar"))
-	}
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "-B", "test"}, Cwd: ".", Lang: []string{"java"}}
-	same(t, root, cmd)
-}
-
-func TestMavenProfileInChildPomStaysWhole(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"services", "api"}, ""))
-	extra := `<profiles><profile><id>extra</id><modules><module>extra</module></modules></profile></profiles>`
-	writeFile(t, filepath.Join(root, "services", "pom.xml"), aggPom([]string{"orders"}, extra))
-	writeFile(t, filepath.Join(root, "services", "orders", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "services", "extra", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "test"}, Cwd: "."}
-	same(t, root, cmd)
-}
-
-func TestMavenSingleJarStaysWhole(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), jarPom("jar"))
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "-B", "-q", "test"}, Cwd: "."}
-	same(t, root, cmd)
-}
-
-func TestMavenLogFileStaysWhole(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "-l", "out.log", "test"}, Cwd: "."}
-	same(t, root, cmd)
-}
-
-func TestMavenProjectsSelector(t *testing.T) {
-	root := t.TempDir()
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "-pl", "core,api", "test"},
-		Cwd:  ".",
-		Lang: []string{"java"},
-	})
-	want := []model.Command{
-		{Name: "java/api", Argv: []string{"mvn", "-pl", "api", "-am", "test"}, Cwd: ".", Lang: []string{"java"}},
-		{Name: "java/core", Argv: []string{"mvn", "-pl", "core", "-am", "test"}, Cwd: ".", Lang: []string{"java"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("pl split:\n got %#v\nwant %#v", got, want)
-	}
-	same(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "-pl", ":core,:api", "test"},
-		Cwd:  ".",
-	})
-}
-
-func TestMavenProjectsEqualsFormAndOneSelector(t *testing.T) {
-	root := t.TempDir()
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "--projects=core,api", "test"},
-		Cwd:  ".",
-	})
-	if len(got) != 2 || got[0].Argv[2] != "api" || got[1].Argv[2] != "core" {
-		t.Fatalf("equals form: %#v", got)
-	}
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "-pl", "core", "test"}, Cwd: "."}
-	same(t, root, cmd)
-}
-
-func TestMavenGoalsAndAlsoMake(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "clean", "-B", "test", "-q", "verify"},
-		Cwd:  ".",
-	})
-	wantArgv := []string{"mvn", "-B", "-q", "-pl", "api", "-am", "clean", "test", "verify"}
-	if len(got) != 2 || !reflect.DeepEqual(got[0].Argv, wantArgv) {
-		t.Fatalf("goals: %#v", got)
-	}
-	pl := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "--also-make", "-pl", "core,api", "test"},
-		Cwd:  ".",
-	})
-	want := []string{"mvn", "--also-make", "-pl", "api", "test"}
-	if !reflect.DeepEqual(pl[0].Argv, want) {
-		t.Fatalf("also-make doubled: %#v", pl[0].Argv)
-	}
-}
-
-func TestMavenUnknownFlags(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "--foo=bar", "test"},
-		Cwd:  ".",
-	})
-	if len(got) != 2 || got[0].Argv[1] != "--foo=bar" {
-		t.Fatalf("unknown long value: %#v", got)
-	}
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "-foo", "test"}, Cwd: "."}
-	same(t, root, cmd)
-	same(t, root, model.Command{Name: "java", Argv: []string{"mvn", "-D", "test"}, Cwd: "."})
-}
-
-func TestMavenWarEarAndAbsentPackaging(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"web", "app"}, ""))
-	writeFile(t, filepath.Join(root, "web", "pom.xml"), jarPom("war"))
-	writeFile(t, filepath.Join(root, "app", "pom.xml"), jarPom("ear"))
-	got := expand(t, root, model.Command{Name: "java", Argv: []string{"mvn", "test"}, Cwd: "."})
-	if len(got) != 2 || got[0].Name != "java/app" || got[1].Name != "java/web" {
-		t.Fatalf("war/ear: %#v", got)
-	}
-
-	root = t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom(""))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom(""))
-	got = expand(t, root, model.Command{Name: "java", Argv: []string{"mvn", "test"}, Cwd: "."})
-	if len(got) != 2 {
-		t.Fatalf("absent packaging: %#v", got)
-	}
-}
-
-func TestMavenUnknownPackagingStaysWhole(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api", "plugin"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "plugin", "pom.xml"), jarPom("maven-plugin"))
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "test"}, Cwd: "."}
-	same(t, root, cmd)
-}
-
-func TestMavenRootJarIsIncluded(t *testing.T) {
-	root := t.TempDir()
-	body := `<project xmlns="http://maven.apache.org/POM/4.0.0"><packaging>jar</packaging><modules><module>core</module></modules></project>`
-	writeFile(t, filepath.Join(root, "pom.xml"), body)
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	got := expand(t, root, model.Command{Name: "java", Argv: []string{"mvn", "test"}, Cwd: "."})
-	want := []model.Command{
-		{Name: "java", Argv: []string{"mvn", "-pl", ".", "-am", "test"}, Cwd: "."},
-		{Name: "java/core", Argv: []string{"mvn", "-pl", "core", "-am", "test"}, Cwd: "."},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("root jar:\n got %#v\nwant %#v", got, want)
-	}
-}
-
-func TestMavenFileAndCwd(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "agg", "pom.xml"), aggPom([]string{"core", "api"}, ""))
-	writeFile(t, filepath.Join(root, "agg", "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "agg", "api", "pom.xml"), jarPom("jar"))
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "-f", "agg/pom.xml", "test"},
-		Cwd:  ".",
-	})
-	want := []string{"mvn", "-f", "agg/pom.xml", "-pl", "api", "-am", "test"}
-	if len(got) != 2 || !reflect.DeepEqual(got[0].Argv, want) || got[0].Name != "java/api" {
-		t.Fatalf("-f: %#v", got)
-	}
-
-	root = t.TempDir()
-	writeFile(t, filepath.Join(root, "app", "pom.xml"), aggPom([]string{"core", "api"}, ""))
-	writeFile(t, filepath.Join(root, "app", "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "app", "api", "pom.xml"), jarPom("jar"))
-	got = expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"mvn", "test"},
-		Cwd:  "app",
-	})
-	if len(got) != 2 || got[0].Cwd != "app" || got[1].Name != "java/core" {
-		t.Fatalf("cwd: %#v", got)
-	}
-}
-
-func TestMavenMissingOrEscapedModuleStaysWhole(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api", "missing"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	cmd := model.Command{Name: "java", Argv: []string{"mvn", "test"}, Cwd: "."}
-	same(t, root, cmd)
-
-	root = t.TempDir()
-	writeFile(t, filepath.Join(root, "pom.xml"), aggPom([]string{"core", "api", "../outside"}, ""))
-	writeFile(t, filepath.Join(root, "core", "pom.xml"), jarPom("jar"))
-	writeFile(t, filepath.Join(root, "api", "pom.xml"), jarPom("jar"))
-	same(t, root, cmd)
-}
-
-func TestMavenSpecialSelectorsStayWhole(t *testing.T) {
-	root := t.TempDir()
-	for _, pl := range []string{"core,!api", "core,api*", "core,api?", "core,../api"} {
-		cmd := model.Command{Name: "java", Argv: []string{"mvn", "-pl", pl, "test"}, Cwd: "."}
-		same(t, root, cmd)
+	for _, argv := range [][]string{
+		{"mvn", "test"},
+		{"./mvnw", "verify"},
+		{"mvn", "-pl", "core,api", "test"},
+		{"mvn", "-pl", "core,api", "-am", "test"},
+		{"mvn", "-pl", "core", "test"},
+	} {
+		same(t, root, model.Command{Name: "java", Argv: argv, Cwd: ".", Lang: []string{"java"}})
 	}
 }
 
@@ -481,23 +200,14 @@ func TestExpandCanceledContext(t *testing.T) {
 	}
 }
 
-func TestGradleTestAndCheck(t *testing.T) {
+func TestGradleBareCheckStaysWhole(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "settings.gradle"), "include('core', 'api')\n")
+	writeFile(t, filepath.Join(root, "settings.gradle"), "include('core', 'api', 'lint')\n")
 	writeTestSource(t, root, "core/src/test/java/T.java")
 	writeTestSource(t, root, "api/src/test/java/T.java")
-	got := expand(t, root, model.Command{
-		Name: "java",
-		Argv: []string{"gradle", "test", "check"},
-		Cwd:  ".",
-	})
-	want := []model.Command{
-		{Name: "java/api", Argv: []string{"gradle", ":api:test", ":api:check"}, Cwd: "."},
-		{Name: "java/core", Argv: []string{"gradle", ":core:test", ":core:check"}, Cwd: "."},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("test+check:\n got %#v\nwant %#v", got, want)
-	}
+	writeFile(t, filepath.Join(root, "lint", "build.gradle"), "plugins { id 'base' }\ncheck.dependsOn(tasks.register('lintSources'))\n")
+	same(t, root, model.Command{Name: "java", Argv: []string{"gradle", "check"}, Cwd: "."})
+	same(t, root, model.Command{Name: "java", Argv: []string{"gradle", "test", "check"}, Cwd: "."})
 }
 
 func TestGradleQualifiedTasks(t *testing.T) {

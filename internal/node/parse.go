@@ -437,21 +437,14 @@ func (p *pmCmd) consumePNPM(i *int, argv []string) bool {
 
 func (p *pmCmd) consumeYarn(i *int, argv []string) bool {
 	a := argv[*i]
-	if a == "--silent" {
-		p.kept = append(p.kept, a)
-		return true
-	}
-	if !strings.HasPrefix(a, "--") {
+	name, val, hasVal := strings.Cut(a, "=")
+	// Foreach options are scoped to that subcommand and cannot be carried
+	// over to a standalone `yarn workspace` invocation.
+	if name != "--silent" {
 		return false
 	}
-	name, val, hasVal := strings.Cut(a[2:], "=")
-	if !hasVal {
+	if _, ok := parseBoolVal(hasVal, val); !ok {
 		return false
-	}
-	if name == "silent" {
-		if _, ok := parseBoolVal(true, val); !ok {
-			return false
-		}
 	}
 	p.kept = append(p.kept, a)
 	return true
