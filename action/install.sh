@@ -61,8 +61,21 @@ else
   "$dest" version
 fi
 
+# Later steps can call skiptrace. A directory already on PATH is left alone
+# so a second action in the same job does not change PATH.
 if [[ -n "${GITHUB_PATH:-}" ]]; then
-  dirname "$dest" >> "$GITHUB_PATH"
+  dir=$(dirname "$dest")
+  found=0
+  IFS=: read -ra entries <<< "${PATH}"
+  for entry in "${entries[@]}"; do
+    if [[ "$entry" == "$dir" ]]; then
+      found=1
+      break
+    fi
+  done
+  if [[ "$found" -eq 0 ]]; then
+    printf '%s\n' "$dir" >> "$GITHUB_PATH"
+  fi
 fi
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'bin=%s\n' "$dest" >> "$GITHUB_OUTPUT"

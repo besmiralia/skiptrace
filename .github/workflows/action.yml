@@ -17,6 +17,8 @@ jobs:
       - name: helper tests
         run: bash action/test.sh
 
+  # Builds this commit and drives the composite action on the Go fixture.
+  # record stores what the tests read. run must skip, so the store stays as record left it.
   fixture:
     name: action on the Go fixture
     runs-on: ubuntu-latest
@@ -27,11 +29,42 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: "1.27.x"
+      - name: Build skiptrace
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          go build -o "$GITHUB_WORKSPACE/bin/skiptrace" ./cmd/skiptrace
       - name: Record the Go fixture
         uses: ./
         with:
           command: record
-          version: v1.0.1
+          bin: ${{ github.workspace }}/bin/skiptrace
           repo: ${{ github.workspace }}/testdata/fixtures/go
           config: ${{ github.workspace }}/testdata/fixtures/go/skiptrace.json
           cache: "false"
+      - name: Fingerprint the store
+        id: recorded
+        run: |
+          store="$GITHUB_WORKSPACE/testdata/fixtures/go/.skiptrace/store"
+          fp=$(bash action/store-fingerprint.sh "$store")
+          records=$(find "$store" -name '*.json.gz' | wc -l)
+          if [[ "$fp" == none || "$records" -lt 1 ]]; then
+            echo "record did not store a command" >&2
+            exit 1
+          fi
+          echo "fp=$fp" >> "$GITHUB_OUTPUT"
+      - name: Run the Go fixture
+        uses: ./
+        with:
+          command: run
+          bin: ${{ github.workspace }}/bin/skiptrace
+          repo: ${{ github.workspace }}/testdata/fixtures/go
+          config: ${{ github.workspace }}/testdata/fixtures/go/skiptrace.json
+          cache: "false"
+      - name: Store unchanged after run
+        run: |
+          store="$GITHUB_WORKSPACE/testdata/fixtures/go/.skiptrace/store"
+          fp=$(bash action/store-fingerprint.sh "$store")
+          if [[ "$fp" != "${{ steps.recorded.outputs.fp }}" ]]; then
+            echo "run rewrote the store, so a command was not skipped" >&2
+            exit 1
+          fi
