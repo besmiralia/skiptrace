@@ -119,6 +119,7 @@ func cmdRun(args []string) int {
 			fmt.Printf("FAIL %s (exit %d)\n", it.Name, it.ExitCode)
 		}
 	}
+	writeGitHubSummary(res)
 	return res.ExitCode
 }
 
@@ -141,6 +142,7 @@ func cmdRecord(args []string) int {
 			fmt.Printf("FAIL %s (exit %d)%s\n", it.Name, it.ExitCode, rec)
 		}
 	}
+	writeGitHubSummary(res)
 	return res.ExitCode
 }
 
@@ -193,6 +195,66 @@ func cmdGC(args []string) int {
 	}
 	fmt.Printf("gc removed %d records\n", n)
 	return 0
+}
+
+// githubSummary is the job-summary block for run and record.
+// Counts are commands. Total is skiptrace's own time plus time inside the commands that ran.
+func githubSummary(res *engine.RunResult) string {
+	skipped, ran, skiptraceMS, testsMS := summaryCounts(res)
+	totalMS := skiptraceMS + testsMS
+	return fmt.Sprintf("\n### skiptrace\n\nSkipped %d. Ran %d. Total %s (skiptrace %s + tests %s).\n",
+		skipped, ran, formatMS(totalMS), formatMS(skiptraceMS), formatMS(testsMS))
+}
+
+func summaryCounts(res *engine.RunResult) (skipped, ran int, skiptraceMS, testsMS int64) {
+	if res == nil {
+		return 0, 0, 0, 0
+	}
+	for _, it := range res.Items {
+		if it.Skipped {
+			skipped++
+			continue
+		}
+		ran++
+		if it.DurationMS > 0 {
+			testsMS += it.DurationMS
+		}
+	}
+	// Commands run one at a time, so their durations are part of the wall clock.
+	skiptraceMS = res.TotalMS - testsMS
+	if skiptraceMS < 0 {
+		skiptraceMS = 0
+	}
+	return skipped, ran, skiptraceMS, testsMS
+}
+
+func formatMS(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	d := time.Duration(ms) * time.Millisecond
+	if d < time.Second {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return d.Round(100 * time.Millisecond).String()
+}
+
+// writeGitHubSummary appends to GITHUB_STEP_SUMMARY when that variable is set.
+// A write error is reported and does not change the exit code.
+func writeGitHubSummary(res *engine.RunResult) {
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" || res == nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skiptrace: job summary: %v\n", err)
+		return
+	}
+	defer f.Close()
+	if _, err := f.WriteString(githubSummary(res)); err != nil {
+		fmt.Fprintf(os.Stderr, "skiptrace: job summary: %v\n", err)
+	}
 }
 
 func resolveRepo(repo string) string {
