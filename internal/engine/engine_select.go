@@ -251,7 +251,8 @@ func (e execEnv) runGroup(members []workItem, plans []*plan.Item) ([]*CommandRes
 		paths = append(paths, extra...)
 		syn := members[runIdx[file]].cmd
 		// Split the one process across its file records so a later budget is
-		// 10% of the process, not 10% of the process times the file count.
+		// the configured fraction of one process, not that fraction times
+		// the file count.
 		perFile := elapsed
 		if n := len(toRun); n > 1 {
 			perFile = elapsed / time.Duration(n)
