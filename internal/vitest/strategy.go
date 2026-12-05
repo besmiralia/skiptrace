@@ -200,8 +200,9 @@ func (selector) Collect(reportPath string) (map[string]strategy.FileFacts, bool)
 
 // commandLine returns the vitest binary and the arguments after it.
 // A direct vitest argv keeps that argv[0]. A package script uses
-// node_modules/.bin/vitest under the command directory; a missing binary
-// stays whole instead of running npm and hoping the script is vitest.
+// node_modules/.bin/vitest, walking from the package directory up to the
+// repository root because pnpm hoists the binary. A missing binary stays
+// whole instead of running npm and hoping the script is vitest.
 func commandLine(repoRoot string, cmd model.Command) (bin string, args []string, cwd string, ok bool) {
 	if len(cmd.Argv) == 0 {
 		return "", nil, "", false
@@ -217,9 +218,8 @@ func commandLine(repoRoot string, cmd model.Command) (bin string, args []string,
 	if !ok || len(words) == 0 || !isVitestName(words[0]) {
 		return "", nil, "", false
 	}
-	bin = filepath.Join(cwd, "node_modules", ".bin", "vitest")
-	st, err := os.Stat(bin)
-	if err != nil || !st.Mode().IsRegular() {
+	bin, ok = pmscript.FindBin(repoRoot, cwd, "vitest")
+	if !ok {
 		return "", nil, "", false
 	}
 	return bin, words[1:], cwd, true

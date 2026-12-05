@@ -68,7 +68,7 @@ func (selector) Select(ctx context.Context, repoRoot string, cmd model.Command) 
 		return strategy.FileRun{}, false, nil
 	}
 	dir := commandDir(repoRoot, cmd.Cwd)
-	bin, ok := jestExecutable(dir, cmd)
+	bin, ok := jestExecutable(repoRoot, dir, cmd)
 	if !ok {
 		return strategy.FileRun{}, false, nil
 	}
@@ -167,16 +167,11 @@ func commandDir(repoRoot, cwd string) string {
 // jestExecutable is argv[0] when the command is already jest. An npm test
 // script whose words are `jest` runs node_modules/.bin/jest instead of npm,
 // so the engine can keep the original argv as the record key.
-func jestExecutable(dir string, cmd model.Command) (string, bool) {
+func jestExecutable(repoRoot, dir string, cmd model.Command) (string, bool) {
 	if len(cmd.Argv) > 0 && isJestBin(cmd.Argv[0]) {
 		return executable(dir, cmd.Argv[0]), true
 	}
-	bin := filepath.Join(dir, "node_modules", ".bin", "jest")
-	st, err := os.Stat(bin)
-	if err != nil || st.IsDir() {
-		return "", false
-	}
-	return bin, true
+	return pmscript.FindBin(repoRoot, dir, "jest")
 }
 
 func executable(dir, bin string) string {
