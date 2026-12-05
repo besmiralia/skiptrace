@@ -280,6 +280,8 @@ Eligible `gradle test` commands split by project. Bare `gradle check` stays whol
 
 Node 24. `npm test`, `pnpm test`, and `yarn test` run the `test` script in a child process, and that process stays in the trace. `node --test` with two or more files becomes one command per file, including `.ts` files unless the argv passes `--no-strip-types` (Node 24) or `--no-experimental-strip-types`. `npm test --workspaces`, `pnpm -r test`, and `yarn workspaces foreach test` become one command per workspace. A single file stays one command. Files the test opens under `node_modules` are inputs, so leave that directory out of `ignore` and `outputs`. Vite and Vitest cache directories (`.vite` and `.vite-temp`) are always outputs, including when a config sets its own `outputs` list. A cache directory created during the command is left out of the parent directory listing, so the next run can skip without those directories existing yet. Use a one-shot script. A watch process keeps reading after the command skiptrace is tracing has finished, and `--watch` is not split.
 
+`vitest run` and `jest`, including an `npm test` / `pnpm test` / `yarn test` script that is exactly that command, stay one process. skiptrace records the files each test file loaded and the next run executes only the test files whose inputs changed. The package.json read is the one in the command's `cwd`. Watch mode, coverage, sharding, a browser or typecheck project, a script joined with `&&`, and workspace fanout stay one command and are not selected. `node --test` is unchanged.
+
 ```json
 {
   "commands": [

@@ -163,7 +163,7 @@ func TestCanceledContextIsReturned(t *testing.T) {
 
 func TestBuiltinFactoryOwnsGoAndIgnoresPytest(t *testing.T) {
 	ids := BuiltinFactory().IDs()
-	if !reflect.DeepEqual(ids, []string{"go", "python", "java", "node"}) {
+	if !reflect.DeepEqual(ids, []string{"go", "python", "java", "vitest", "jest", "node"}) {
 		t.Fatalf("ids: %#v", ids)
 	}
 	py := model.Command{Name: "py", Argv: []string{"pytest", "tests"}, Cwd: "."}
