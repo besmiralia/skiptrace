@@ -317,16 +317,25 @@ func assertSentinel(t *testing.T, dir, name string) {
 
 func junit4Jar(t *testing.T) string {
 	t.Helper()
-	if p := m2("junit/junit/4.13.2/junit-4.13.2.jar"); p != "" {
-		cp := p
-		if h := m2("org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar"); h != "" {
-			cp += string(os.PathListSeparator) + h
-		}
-		return cp
+	dir := t.TempDir()
+	junit := jarOrDownload(t, dir, "junit/junit/4.13.2/junit-4.13.2.jar",
+		"https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar")
+	ham := jarOrDownload(t, dir, "org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
+		"https://repo1.maven.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar")
+	if junit == "" || ham == "" {
+		return ""
 	}
-	dest := filepath.Join(t.TempDir(), "junit-4.13.2.jar")
-	if err := download("https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar", dest); err != nil {
-		t.Logf("junit download failed: %v", err)
+	return junit + string(os.PathListSeparator) + ham
+}
+
+func jarOrDownload(t *testing.T, dir, rel, url string) string {
+	t.Helper()
+	if p := m2(rel); p != "" {
+		return p
+	}
+	dest := filepath.Join(dir, filepath.Base(rel))
+	if err := download(url, dest); err != nil {
+		t.Logf("download %s: %v", filepath.Base(rel), err)
 		return ""
 	}
 	return dest
