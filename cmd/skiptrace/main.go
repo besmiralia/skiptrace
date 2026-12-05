@@ -111,16 +111,28 @@ func cmdRun(args []string) int {
 	}
 	fmt.Println()
 	for _, it := range res.Items {
-		if it.Skipped {
-			fmt.Printf("SKIP %s (%s)\n", it.Name, it.Reason)
-		} else if it.Passed {
-			fmt.Printf("PASS %s\n", it.Name)
-		} else {
-			fmt.Printf("FAIL %s (exit %d)\n", it.Name, it.ExitCode)
-		}
+		fmt.Println(formatResultLine(it))
 	}
 	writeGitHubSummary(res)
 	return res.ExitCode
+}
+
+// formatResultLine is the run-mode status line.
+// A Maven test command that selection filtered or skipped appends tests=ran/total.
+func formatResultLine(it *engine.CommandResult) string {
+	var line string
+	switch {
+	case it.Skipped:
+		line = fmt.Sprintf("SKIP %s (%s)", it.Name, it.Reason)
+	case it.Passed:
+		line = fmt.Sprintf("PASS %s", it.Name)
+	default:
+		line = fmt.Sprintf("FAIL %s (exit %d)", it.Name, it.ExitCode)
+	}
+	if it.TestsTotal > 0 && it.TestsRan < it.TestsTotal {
+		line += fmt.Sprintf(" tests=%d/%d", it.TestsRan, it.TestsTotal)
+	}
+	return line
 }
 
 func cmdRecord(args []string) int {

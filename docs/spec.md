@@ -1158,10 +1158,7 @@ v1:
 - The JVM opens jars in `~/.m2/repository` and `~/.gradle/caches/modules-2`, so R1 hashes them (zone `deps`) under the helper and strace. Release versions rarely change. SNAPSHOT jars do, and the hash catches that.
 - `Class.forName`, `ServiceLoader`, and reflection load classes from jars or class directories that are opened, so file-level coverage holds at jar granularity. JNI `System.loadLibrary` ends in `dlopen`, which opens the `.so`, so R1 records it.
 - `target/` and `build/` are `outputs`.
-
-Later:
-
-- Class-level dependencies from `-Xlog:class+load` (JDK 9+ unified logging, no agent). Method level from JaCoCo or a custom `java.lang.instrument` agent.
+- Maven `test` and `surefire:test`, when the program is `mvn` or `mvnw`, select tests inside that command. skiptrace builds an agent jar under `.skiptrace/agent` and passes it only on the child process's `JAVA_TOOL_OPTIONS`. The agent rewrites JUnit runner classes only and opens a sentinel at each test boundary. Dependencies of a test are the source files and resources opened in its window. A private or static method change selects a test when a class that test opened names the method in its constant pool. Anything else selects every test that lists the changed file. An ambiguous window, class file, or source fails closed and the whole command runs. Per-test sources are left out of the command's file inputs, so editing one does not by itself rerun every test. Directory listings, `pom.xml`, and the other always-inputs stay. A new file changes a directory listing and runs every test. A filtered run keeps command inputs the previous record saw and this run did not open, including a jar only a skipped test loaded. A filtered run that cannot be sliced does not replace the stored record. Gradle commands are not selected this way.
 
 ### 6.4 Node and TypeScript
 

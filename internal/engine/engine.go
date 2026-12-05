@@ -43,6 +43,13 @@ type CommandResult struct {
 	ExitCode int
 	// DurationMS is how long the command process ran. It stays 0 when the command was skipped.
 	DurationMS int64
+	// ExecutedArgv is the argv passed to the observer. It is nil when the command was not started.
+	ExecutedArgv []string
+	// TestsRan and TestsTotal are set when Maven test selection filtered the command or skipped it.
+	// TestsTotal is the number of stored tests. TestsRan is how many of those ran, 0 when the command was skipped.
+	// Both stay 0 when selection did not filter or skip the command.
+	TestsRan   int
+	TestsTotal int
 }
 
 type Options struct {
@@ -159,17 +166,6 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		}
 	}
 
-	needRun := opts.Mode == "record"
-	for _, item := range plans {
-		if item.Reason == "always_skip" {
-			continue
-		}
-		if item.Decision != plan.DecisionSkip {
-			needRun = true
-			break
-		}
-	}
-
 	obsKind := opts.Observer
 	if obsKind == "" {
 		obsKind = cfg.Observer.Kind
@@ -181,7 +177,28 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	observerReady := candidate.Probe(repoRoot) == nil
 	if opts.Mode == "run" && !observerReady {
 		revokeSkips(plans, "observer_incomplete")
+	}
+
+	// Selection can turn a matched skip into a subset run, or into tests_matched.
+	// Do that before deciding whether an observer is required.
+	choices, err := applyJavaSelection(opts, plans, commands, repoRoot, cfg)
+	if err != nil {
+		_ = candidate.Close()
+		return nil, err
+	}
+
+	needRun := opts.Mode == "record"
+	if opts.Mode == "run" && !observerReady {
 		needRun = true
+	}
+	for _, item := range plans {
+		if item.Reason == "always_skip" {
+			continue
+		}
+		if item.Decision != plan.DecisionSkip {
+			needRun = true
+			break
+		}
 	}
 
 	var obs observe.Observer
@@ -217,6 +234,7 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	for idx, cmd := range commands {
 		item := plans[idx]
 		cr := &CommandResult{Name: cmd.Name, Decision: item.Decision, Reason: item.Reason}
+		ch := choices[idx]
 		if item.Reason == "always_skip" {
 			cr.Skipped = true
 			cr.Passed = true
@@ -226,6 +244,10 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		if item.Decision == plan.DecisionSkip && opts.Mode != "record" {
 			cr.Skipped = true
 			cr.Passed = true
+			if ch.skipped {
+				cr.TestsRan = 0
+				cr.TestsTotal = ch.total
+			}
 			rr.Items = append(rr.Items, cr)
 			continue
 		}
@@ -240,10 +262,21 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 			continue
 		}
 
+		// The stored record keeps cmd.Argv. A filtered Maven test runs ch.argv instead.
+		argv := cmd.Argv
+		if ch.filtered {
+			argv = ch.argv
+			cr.TestsRan = ch.ran
+			cr.TestsTotal = ch.total
+		}
+		cr.ExecutedArgv = append([]string(nil), argv...)
 		cwd := filepath.Join(repoRoot, filepath.FromSlash(cmd.Cwd))
 		childEnv := os.Environ()
+		if ch.useAgent {
+			childEnv = withJavaAgent(childEnv, ch.jar, filepath.Join(repoRoot, ".skiptrace", "probe"))
+		}
 		start := time.Now()
-		events, exitCode, stdout, stderr, complete, incomplete, runErr := obs.Run(ctx, cmd.Argv, cwd, childEnv, repoRoot)
+		events, exitCode, stdout, stderr, complete, incomplete, runErr := obs.Run(ctx, argv, cwd, childEnv, repoRoot)
 		elapsed := time.Since(start)
 		cr.DurationMS = elapsed.Milliseconds()
 		if runErr != nil {
@@ -272,11 +305,17 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 				}
 			}
 			envMap := envkey.BuildEnvMap(hmacKey, &cfg.Env)
+			// Build from the original command so the command key stays the tests-file argv.
 			rec, err := b.Build(cmd, envMap, exitCode, elapsed, stdout, stderr, toolchain)
 			if err != nil {
 				return nil, err
 			}
-			if rec.Observer.Complete && (rec.Result.Status == "pass" || rec.Result.Status == "fail") {
+			if ch.useAgent && !applyRecordedJavaTests(rec, repoRoot, events, argv, cmd.Argv, item.Record) {
+				// A rewritten trace that cannot be sliced is a partial input set.
+				// Writing it would let a later run skip tests this one did not check.
+				writeRecord = false
+			}
+			if writeRecord && rec.Observer.Complete && (rec.Result.Status == "pass" || rec.Result.Status == "fail") {
 				if err := st.WriteRecord(rec); err == nil {
 					cr.Recorded = true
 				}

@@ -10,6 +10,43 @@ import (
 	"github.com/besmiralia/skiptrace/internal/engine"
 )
 
+func TestFormatResultLineJavaSelection(t *testing.T) {
+	cases := []struct {
+		it   *engine.CommandResult
+		want string
+	}{
+		{
+			it:   &engine.CommandResult{Name: "java/gson", Skipped: true, Reason: "tests_matched", TestsRan: 0, TestsTotal: 40},
+			want: "SKIP java/gson (tests_matched) tests=0/40",
+		},
+		{
+			it:   &engine.CommandResult{Name: "java/gson", Passed: true, TestsRan: 2, TestsTotal: 40},
+			want: "PASS java/gson tests=2/40",
+		},
+		{
+			it:   &engine.CommandResult{Name: "java/gson", ExitCode: 1, TestsRan: 2, TestsTotal: 40},
+			want: "FAIL java/gson (exit 1) tests=2/40",
+		},
+		{
+			it:   &engine.CommandResult{Name: "unit", Skipped: true, Reason: "matched"},
+			want: "SKIP unit (matched)",
+		},
+		{
+			it:   &engine.CommandResult{Name: "unit", Passed: true},
+			want: "PASS unit",
+		},
+		{
+			it:   &engine.CommandResult{Name: "unit", ExitCode: 2},
+			want: "FAIL unit (exit 2)",
+		},
+	}
+	for _, tc := range cases {
+		if got := formatResultLine(tc.it); got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+	}
+}
+
 func TestVersionLineUsesReleaseStamp(t *testing.T) {
 	prevVersion, prevCommit := version, commit
 	t.Cleanup(func() {

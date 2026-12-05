@@ -30,17 +30,21 @@ type KeyMaterial struct {
 }
 
 type Record struct {
-	Schema      int               `json:"schema"`
-	ID          string            `json:"id"`
-	CommandKey  string            `json:"command_key"`
-	CommandName string            `json:"command_name"`
-	Key         KeyMaterial       `json:"key"`
-	Observer    ObserverInfo      `json:"observer"`
-	Result      Result            `json:"result"`
-	Inputs      []Input           `json:"inputs"`
-	Roots       map[string]string `json:"roots,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	Tool        string            `json:"tool"`
+	Schema      int          `json:"schema"`
+	ID          string       `json:"id"`
+	CommandKey  string       `json:"command_key"`
+	CommandName string       `json:"command_name"`
+	Key         KeyMaterial  `json:"key"`
+	Observer    ObserverInfo `json:"observer"`
+	Result      Result       `json:"result"`
+	Inputs      []Input      `json:"inputs"`
+	// JavaTests is a JSON object of per-test dependencies for one Maven test
+	// command, keyed by class#method. model does not import the selector.
+	// Empty means this command has no per-test selection.
+	JavaTests json.RawMessage   `json:"java_tests,omitempty"`
+	Roots     map[string]string `json:"roots,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	Tool      string            `json:"tool"`
 }
 
 type ObserverInfo struct {
