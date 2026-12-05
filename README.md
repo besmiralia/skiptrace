@@ -72,7 +72,7 @@ Commit both files. Python, Java, and Node commands run as written. A Go `go test
   "observer": { "kind": "auto" },
   "overhead": {
     "max_prepare": "5s",
-    "max_ratio": 0.10,
+    "max_ratio": 0.30,
     "on_exceed": "run-all"
   }
 }
@@ -338,14 +338,14 @@ To ignore a path that should not count as an input, use `ignore`, not `always_sk
 
 Before the first command starts, skiptrace loads config, opens the store, and hashes inputs. That work has its own cap, separate from how long the tests run.
 
-The default cap is 5 seconds. When at least half of the commands have a recorded duration, the cap is the smaller of 5 seconds and 10 percent of those durations. If preparation would exceed the cap, every command runs. The summary line then ends with `(overhead exceeded)`.
+The default cap is 5 seconds. When at least half of the commands have a recorded duration, the cap is the smaller of 5 seconds and 30 percent of those durations. If preparation would exceed the cap, every command runs. The summary line then ends with `(overhead exceeded)`.
 
 Raise the cap for a large repository:
 
 ```json
 "overhead": {
   "max_prepare": "120s",
-  "max_ratio": 0.10,
+  "max_ratio": 0.30,
   "on_exceed": "run-all"
 }
 ```
