@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/besmiralia/skiptrace/internal/cmdsplit"
@@ -149,6 +150,13 @@ func (e execEnv) runOne(cmd model.Command, item *plan.Item) (*CommandResult, err
 		return nil, err
 	}
 	cr.Recorded = recorded
+	if !recorded && cr.Reason == "" {
+		if len(incomplete) > 0 {
+			cr.Reason = "observation_incomplete: " + strings.Join(incomplete, ",")
+		} else {
+			cr.Reason = "record_not_stored"
+		}
+	}
 	return cr, nil
 }
 
