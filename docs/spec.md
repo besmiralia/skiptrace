@@ -1198,7 +1198,7 @@ Vitest owns `vitest run` and `vitest --run`, and an `npm` / `pnpm` / `yarn` test
 
 Jest owns `jest` and a package test script whose script is `jest`. Jest's `--onlyChanged` graph is not the skip decision: it has no dynamic `require`. A setup file in the worker records the modules and files that test file loads. Several workers write separate report files and skiptrace unions them. Native ESM (`extensionsToTreatAsEsm`) stays one command. A hook that does not load leaves the command whole.
 
-Applies for these two selectors may read `package.json` to see `scripts.test`. It does not start a process. A missing package.json makes Applies false, and the Node strategy still owns `node --test`.
+The package.json that is read is the one in the command's working directory. The process working directory is not used, so a tests file entry with `cwd` `apps/web` selects that package's script. The read does not start a process. A missing package.json leaves the command with the Node strategy, which still owns `node --test`.
 
 ### 6.5 Entity-level tracking (later, not v1)
 

@@ -75,19 +75,32 @@ func (f *Factory) Commands(ctx context.Context, cfg *config.Config, repoRoot str
 	return out, nil
 }
 
-// FileSelector returns the first strategy that owns argv and can select
-// test files inside one process. It returns nil when the owner splits the
-// command into processes instead, or when no strategy owns argv.
-func (f *Factory) FileSelector(argv []string) strategy.FileSelector {
+// FileSelector returns the first strategy that selects test files inside one
+// process for this command. A selector with Owns is asked with the command's
+// working directory, so an npm test script is read from that package and not
+// from the process working directory. A selector without Owns is asked with
+// Applies. The Node strategy does not implement this and still owns
+// node --test.
+func (f *Factory) FileSelector(repoRoot string, cmd model.Command) strategy.FileSelector {
 	if f == nil {
 		return nil
 	}
 	for _, s := range f.strategies {
 		sel, ok := s.(strategy.FileSelector)
-		if !ok || !s.Applies(argv) {
+		if !ok {
 			continue
 		}
-		return sel
+		if owner, ok := sel.(interface {
+			Owns(repoRoot string, cmd model.Command) bool
+		}); ok {
+			if owner.Owns(repoRoot, cmd) {
+				return sel
+			}
+			continue
+		}
+		if s.Applies(cmd.Argv) {
+			return sel
+		}
 	}
 	return nil
 }

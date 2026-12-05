@@ -40,7 +40,7 @@ func attachSelectors(ctx context.Context, fac *expand.Factory, cfg *config.Confi
 			out = append(out, workItem{cmd: cmd})
 			continue
 		}
-		sel := fac.FileSelector(cmd.Argv)
+		sel := fac.FileSelector(repoRoot, cmd)
 		if sel == nil {
 			out = append(out, workItem{cmd: cmd})
 			continue
