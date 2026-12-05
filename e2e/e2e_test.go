@@ -138,7 +138,7 @@ func TestStraceRecordThenSkip(t *testing.T) {
 			}
 			for _, it := range rec.Items {
 				if !it.Recorded {
-					t.Fatalf("record not stored for %s", it.Name)
+					t.Fatalf("record not stored for %s (exit %d passed %v reason %s)", it.Name, it.ExitCode, it.Passed, it.Reason)
 				}
 			}
 			res, err := engine.Run(ctx, engine.Options{

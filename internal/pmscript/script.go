@@ -14,6 +14,33 @@ import (
 	"github.com/besmiralia/skiptrace/internal/model"
 )
 
+// FindBin looks for node_modules/.bin/name starting at dir and walking up to
+// repoRoot. pnpm hoists the binary to the workspace root, so the package
+// directory often has no copy of its own.
+func FindBin(repoRoot, dir, name string) (string, bool) {
+	dir = filepath.Clean(dir)
+	root := filepath.Clean(repoRoot)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	for {
+		bin := filepath.Join(dir, "node_modules", ".bin", name)
+		st, err := os.Stat(bin)
+		if err == nil && st.Mode().IsRegular() {
+			return bin, true
+		}
+		if dir == root {
+			return "", false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
+}
+
 // TestWords returns the words of scripts.test when argv runs that script in
 // one package and the script is a single command. ok is false for workspace
 // fanout, extra arguments, a missing package.json, or a shell operator.
