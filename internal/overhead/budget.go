@@ -29,7 +29,7 @@ type Settings struct {
 
 func SettingsFromConfig(cfg *config.Config, overridePrepare time.Duration, disable bool) Settings {
 	maxPrepare := 5 * time.Second
-	maxRatio := 0.10
+	maxRatio := 0.30
 	onExceed := "run-all"
 	if cfg.Overhead.MaxPrepare != "" {
 		if d, err := time.ParseDuration(cfg.Overhead.MaxPrepare); err == nil {

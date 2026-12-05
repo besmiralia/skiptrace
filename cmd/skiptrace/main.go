@@ -118,7 +118,7 @@ func cmdRun(args []string) int {
 }
 
 // formatResultLine is the run-mode status line.
-// A Maven test command that selection filtered or skipped appends tests=ran/total.
+// A trace selector that filtered or skipped the command appends tests=ran/total.
 func formatResultLine(it *engine.CommandResult) string {
 	var line string
 	switch {

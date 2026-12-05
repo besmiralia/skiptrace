@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/besmiralia/skiptrace/internal/observe"
 	"github.com/besmiralia/skiptrace/internal/overhead"
 	"github.com/besmiralia/skiptrace/internal/plan"
-	"github.com/besmiralia/skiptrace/internal/record"
 	"github.com/besmiralia/skiptrace/internal/store"
 )
 
@@ -45,9 +43,9 @@ type CommandResult struct {
 	DurationMS int64
 	// ExecutedArgv is the argv passed to the observer. It is nil when the command was not started.
 	ExecutedArgv []string
-	// TestsRan and TestsTotal are set when Maven test selection filtered the command or skipped it.
+	// TestsRan and TestsTotal are set when a trace selector filtered the command or skipped it.
 	// TestsTotal is the number of stored tests. TestsRan is how many of those ran, 0 when the command was skipped.
-	// Both stay 0 when selection did not filter or skip the command.
+	// Both stay 0 when no selector filtered or skipped the command.
 	TestsRan   int
 	TestsTotal int
 }
@@ -61,6 +59,8 @@ type Options struct {
 	OverheadBudget   time.Duration
 	NoOverheadBudget bool
 	PrepareSleep     time.Duration
+	// Factory overrides language expansion. Nil uses the built-in strategies.
+	Factory *expand.Factory
 }
 
 func GoToolchainVersion() string {
@@ -110,7 +110,15 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	commands, err = expand.BuiltinFactory().Commands(ctx, cfg, repoRoot, commands)
+	fac := opts.Factory
+	if fac == nil {
+		fac = expand.BuiltinFactory()
+	}
+	commands, err = fac.Commands(ctx, cfg, repoRoot, commands)
+	if err != nil {
+		return nil, err
+	}
+	works, err := attachSelectors(ctx, fac, cfg, repoRoot, commands)
 	if err != nil {
 		return nil, err
 	}
@@ -128,18 +136,19 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	oh := overhead.SettingsFromConfig(cfg, opts.OverheadBudget, opts.NoOverheadBudget)
 	var tFull int64
 	known := 0
-	for _, cmd := range commands {
-		if d, ok, _ := plan.NewestPassDurationMS(cmd, st, repoRoot, hmacKey, cfg, toolchain); ok {
+	for _, w := range works {
+		if d, ok, _ := plan.NewestPassDurationMS(w.cmd, st, repoRoot, hmacKey, cfg, toolchain); ok {
 			tFull += d
 			known++
 		}
 	}
-	budgetLimit := oh.ComputeLimit(len(commands), tFull, known)
+	budgetLimit := oh.ComputeLimit(len(works), tFull, known)
 
-	plans := make([]*plan.Item, 0, len(commands))
+	plans := make([]*plan.Item, 0, len(works))
 	overheadExceeded := overhead.OverBudget(clock, budgetLimit, oh.Disabled)
 
-	for _, cmd := range commands {
+	for _, w := range works {
+		cmd := w.cmd
 		item, err := plan.Plan(cmd, st, repoRoot, hmacKey, cfg, toolchain)
 		// always_skip handled in Plan
 		if err != nil {
@@ -166,6 +175,8 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		}
 	}
 
+	needRun := commandNeedsRun(opts, plans, false)
+
 	obsKind := opts.Observer
 	if obsKind == "" {
 		obsKind = cfg.Observer.Kind
@@ -177,39 +188,25 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	observerReady := candidate.Probe(repoRoot) == nil
 	if opts.Mode == "run" && !observerReady {
 		revokeSkips(plans, "observer_incomplete")
+		needRun = true
+	}
+	if needRun && overhead.OverBudget(clock, budgetLimit, oh.Disabled) && oh.OnExceed == "run-all" {
+		overheadExceeded = true
+		revokeSkips(plans, "overhead_budget")
+		needRun = true
 	}
 
-	// Selection can turn a matched skip into a subset run, or into tests_matched.
-	// Do that before deciding whether an observer is required.
-	choices, err := applyJavaSelection(opts, plans, commands, repoRoot, cfg)
+	// A trace selector can turn a matched skip into a subset run, or into
+	// tests_matched. Do that after the reasons that force every command to run.
+	preps, err := prepareTraces(ctx, fac, opts, cfg, repoRoot, works, plans)
 	if err != nil {
 		_ = candidate.Close()
 		return nil, err
 	}
-
-	needRun := opts.Mode == "record"
-	if opts.Mode == "run" && !observerReady {
-		needRun = true
-	}
-	for _, item := range plans {
-		if item.Reason == "always_skip" {
-			continue
-		}
-		if item.Decision != plan.DecisionSkip {
-			needRun = true
-			break
-		}
-	}
+	needRun = commandNeedsRun(opts, plans, opts.Mode == "run" && !observerReady)
 
 	var obs observe.Observer
 	if needRun {
-		if overhead.OverBudget(clock, budgetLimit, oh.Disabled) {
-			overheadExceeded = true
-			if oh.OnExceed == "run-all" {
-				revokeSkips(plans, "overhead_budget")
-				needRun = true
-			}
-		}
 		obs = candidate
 		defer obs.Close()
 	} else {
@@ -229,100 +226,14 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	if obs != nil {
 		rr.Observer = obs.Name()
 	}
-	allOK := true
-
-	for idx, cmd := range commands {
-		item := plans[idx]
-		cr := &CommandResult{Name: cmd.Name, Decision: item.Decision, Reason: item.Reason}
-		ch := choices[idx]
-		if item.Reason == "always_skip" {
-			cr.Skipped = true
-			cr.Passed = true
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-		if item.Decision == plan.DecisionSkip && opts.Mode != "record" {
-			cr.Skipped = true
-			cr.Passed = true
-			if ch.skipped {
-				cr.TestsRan = 0
-				cr.TestsTotal = ch.total
-			}
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-		if obs == nil {
-			cr.Passed = false
-			cr.ExitCode = 1
-			if cr.Reason == "" {
-				cr.Reason = "observer_unavailable"
-			}
-			allOK = false
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-
-		// The stored record keeps cmd.Argv. A filtered Maven test runs ch.argv instead.
-		argv := cmd.Argv
-		if ch.filtered {
-			argv = ch.argv
-			cr.TestsRan = ch.ran
-			cr.TestsTotal = ch.total
-		}
-		cr.ExecutedArgv = append([]string(nil), argv...)
-		cwd := filepath.Join(repoRoot, filepath.FromSlash(cmd.Cwd))
-		childEnv := os.Environ()
-		if ch.useAgent {
-			childEnv = withJavaAgent(childEnv, ch.jar, filepath.Join(repoRoot, ".skiptrace", "probe"))
-		}
-		start := time.Now()
-		events, exitCode, stdout, stderr, complete, incomplete, runErr := obs.Run(ctx, argv, cwd, childEnv, repoRoot)
-		elapsed := time.Since(start)
-		cr.DurationMS = elapsed.Milliseconds()
-		if runErr != nil {
-			cr.Passed = false
-			cr.ExitCode = 1
-			allOK = false
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-		cr.ExitCode = exitCode
-		cr.Passed = exitCode == 0
-		if !cr.Passed {
-			allOK = false
-		}
-
-		writeRecord := opts.Mode == "record" || (!opts.ReadOnly && complete && (cr.Passed || exitCode != 0))
-		if writeRecord {
-			b := record.NewBuilder(repoRoot, cfg)
-			b.Observer = obs.Name()
-			b.Kernel = kernelRelease()
-			b.AddEvents(events...)
-			if !complete {
-				b.Complete = false
-				for _, r := range incomplete {
-					b.MarkIncomplete(r)
-				}
-			}
-			envMap := envkey.BuildEnvMap(hmacKey, &cfg.Env)
-			// Build from the original command so the command key stays the tests-file argv.
-			rec, err := b.Build(cmd, envMap, exitCode, elapsed, stdout, stderr, toolchain)
-			if err != nil {
-				return nil, err
-			}
-			if ch.useAgent && !applyRecordedJavaTests(rec, repoRoot, events, argv, cmd.Argv, item.Record) {
-				// A rewritten trace that cannot be sliced is a partial input set.
-				// Writing it would let a later run skip tests this one did not check.
-				writeRecord = false
-			}
-			if writeRecord && rec.Observer.Complete && (rec.Result.Status == "pass" || rec.Result.Status == "fail") {
-				if err := st.WriteRecord(rec); err == nil {
-					cr.Recorded = true
-				}
-			}
-		}
-		rr.Items = append(rr.Items, cr)
+	items, allOK, err := execEnv{
+		ctx: ctx, opts: opts, repoRoot: repoRoot, cfg: cfg, st: st,
+		hmac: hmacKey, toolchain: toolchain, obs: obs, fac: fac,
+	}.runWorks(works, plans, preps)
+	if err != nil {
+		return nil, err
 	}
+	rr.Items = items
 
 	rr.AllPassed = allOK
 	if allOK {
@@ -332,6 +243,21 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	}
 	rr.TotalMS = clock.Elapsed().Milliseconds()
 	return rr, nil
+}
+
+func commandNeedsRun(opts Options, plans []*plan.Item, force bool) bool {
+	if opts.Mode == "record" || force {
+		return true
+	}
+	for _, item := range plans {
+		if item.Reason == "always_skip" {
+			continue
+		}
+		if item.Decision != plan.DecisionSkip {
+			return true
+		}
+	}
+	return false
 }
 
 func kernelRelease() string {

@@ -1,4 +1,4 @@
-package engine
+package java
 
 import (
 	"crypto/sha256"
@@ -13,6 +13,7 @@ import (
 	"github.com/besmiralia/skiptrace/internal/java/select"
 	"github.com/besmiralia/skiptrace/internal/model"
 	"github.com/besmiralia/skiptrace/internal/record"
+	"github.com/besmiralia/skiptrace/internal/strategy"
 )
 
 func TestMavenTestArgv(t *testing.T) {
@@ -42,6 +43,16 @@ func TestMavenTestArgv(t *testing.T) {
 		if isMavenTestCommand(argv) {
 			t.Fatalf("not a maven test command: %q", argv)
 		}
+	}
+	s := javaStrategy{}
+	if s.Applies([]string{"mvn", "test"}) {
+		t.Fatal("maven test stays one command; Expand does not claim it")
+	}
+	if !s.Owns("", model.Command{Argv: []string{"mvn", "test"}, Cwd: "."}) {
+		t.Fatal("maven test is the java trace selector")
+	}
+	if s.Owns("", model.Command{Argv: []string{"gradle", "test"}, Cwd: "."}) {
+		t.Fatal("gradle test is expanded by project")
 	}
 }
 
@@ -202,7 +213,11 @@ func TestFilteredRunKeepsInputsTheSubsetDidNotOpen(t *testing.T) {
 	rec := &model.Record{Inputs: []model.Input{
 		{Kind: "file", Path: "repo:pom.xml", Value: "sha256:new"},
 	}}
-	if !applyRecordedJavaTests(rec, dir, events, []string{"mvn", "-Dtest=a.A#testA", "test"}, []string{"mvn", "test"}, prev) {
+	if !(javaStrategy{}).Finish(strategy.FinishInput{
+		RepoRoot: dir, Rec: rec, Events: events,
+		Executed: []string{"mvn", "-Dtest=a.A#testA", "test"},
+		Original: []string{"mvn", "test"}, Prev: prev,
+	}) {
 		t.Fatal("filtered trace with a closed window should be stored")
 	}
 	deps := map[javaselect.TestID]javaselect.Deps{}
@@ -224,7 +239,11 @@ func TestFilteredRunWithoutSentinelsIsNotStored(t *testing.T) {
 	rec := &model.Record{Inputs: []model.Input{{Kind: "file", Path: "repo:pom.xml", Value: "sha256:pom"}}}
 	prev := &model.Record{JavaTests: []byte(`{"a.A#testA":{}}`)}
 	kept := append([]model.Input(nil), rec.Inputs...)
-	if applyRecordedJavaTests(rec, t.TempDir(), []model.Event{{Kind: "open", Path: "pom.xml"}}, []string{"mvn", "-Dtest=a.A#testA", "test"}, []string{"mvn", "test"}, prev) {
+	if (javaStrategy{}).Finish(strategy.FinishInput{
+		RepoRoot: t.TempDir(), Rec: rec, Events: []model.Event{{Kind: "open", Path: "pom.xml"}},
+		Executed: []string{"mvn", "-Dtest=a.A#testA", "test"},
+		Original: []string{"mvn", "test"}, Prev: prev,
+	}) {
 		t.Fatal("a rewritten trace with no test windows should not replace the stored record")
 	}
 	if len(rec.JavaTests) != 0 {
@@ -234,7 +253,10 @@ func TestFilteredRunWithoutSentinelsIsNotStored(t *testing.T) {
 		t.Fatalf("rejected trace changed inputs: %#v", rec.Inputs)
 	}
 	full := &model.Record{Inputs: kept}
-	if !applyRecordedJavaTests(full, t.TempDir(), []model.Event{{Kind: "open", Path: "pom.xml"}}, []string{"mvn", "test"}, []string{"mvn", "test"}, nil) {
+	if !(javaStrategy{}).Finish(strategy.FinishInput{
+		RepoRoot: t.TempDir(), Rec: full, Events: []model.Event{{Kind: "open", Path: "pom.xml"}},
+		Executed: []string{"mvn", "test"}, Original: []string{"mvn", "test"},
+	}) {
 		t.Fatal("a full run with no windows is still a command-level record")
 	}
 	if len(full.JavaTests) != 0 {

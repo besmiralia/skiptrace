@@ -105,4 +105,9 @@ func TestComputeLimitUsesTFull(t *testing.T) {
 	if limit != 5*time.Second {
 		t.Fatalf("want 5s cap, got %v", limit)
 	}
+	// 30% of 10s is under the 5s cap, so the ratio is the budget.
+	under := oh.ComputeLimit(4, 10000, 2)
+	if under != 3*time.Second {
+		t.Fatalf("want 3s ratio, got %v", under)
+	}
 }

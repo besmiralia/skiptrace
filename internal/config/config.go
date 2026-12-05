@@ -85,7 +85,7 @@ func Default() *Config {
 		Outputs: []string{"**/target/**", "**/build/**", "**/__pycache__/**"},
 		Overhead: OverheadCfg{
 			MaxPrepare: "5s",
-			MaxRatio:   0.10,
+			MaxRatio:   0.30,
 			OnExceed:   "run-all",
 		},
 	}

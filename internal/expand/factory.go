@@ -75,6 +75,55 @@ func (f *Factory) Commands(ctx context.Context, cfg *config.Config, repoRoot str
 	return out, nil
 }
 
+// FileSelector returns the first strategy that selects test files inside one
+// process for this command. A selector with Owns is asked with the command's
+// working directory, so an npm test script is read from that package and not
+// from the process working directory. A selector without Owns is asked with
+// Applies. The Node strategy does not implement this and still owns
+// node --test.
+func (f *Factory) FileSelector(repoRoot string, cmd model.Command) strategy.FileSelector {
+	if f == nil {
+		return nil
+	}
+	for _, s := range f.strategies {
+		sel, ok := s.(strategy.FileSelector)
+		if !ok {
+			continue
+		}
+		if owner, ok := sel.(interface {
+			Owns(repoRoot string, cmd model.Command) bool
+		}); ok {
+			if owner.Owns(repoRoot, cmd) {
+				return sel
+			}
+			continue
+		}
+		if s.Applies(cmd.Argv) {
+			return sel
+		}
+	}
+	return nil
+}
+
+// TraceSelector returns the first strategy that selects tests inside this
+// command from a previous trace. The command stays one record. A file
+// selector is a different strategy and is not returned here.
+func (f *Factory) TraceSelector(repoRoot string, cmd model.Command) strategy.TraceSelector {
+	if f == nil {
+		return nil
+	}
+	for _, s := range f.strategies {
+		sel, ok := s.(strategy.TraceSelector)
+		if !ok {
+			continue
+		}
+		if sel.Owns(repoRoot, cmd) {
+			return sel
+		}
+	}
+	return nil
+}
+
 func (f *Factory) expandOne(ctx context.Context, repoRoot string, cmd model.Command) ([]model.Command, error) {
 	for _, s := range f.strategies {
 		if !s.Applies(cmd.Argv) {

@@ -23,7 +23,7 @@ Besmir decided these. The spec treats them as fixed.
 | R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). v1 still requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
 | R4 | **Closed for v1:** config file is JSON `skiptrace.json` at the repository root (see section 4.5 search order). Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
-Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s`, configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
+Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s` and 30 percent of the recorded suite (`overhead.max_ratio` `0.30`), configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
 
 ## Contents
 
@@ -137,7 +137,7 @@ Preparation is everything before the first test command starts, plus any plannin
 ```json
 "overhead": {
   "max_prepare": "120s",
-  "max_ratio": 0.10,
+  "max_ratio": 0.30,
   "on_exceed": "run-all"
 }
 ```
@@ -152,7 +152,7 @@ else:
     budget = overhead.max_prepare
 ```
 
-Defaults: `overhead.max_prepare` is `"5s"`. `overhead.max_ratio` is `0.10`. `overhead.on_exceed` is `"run-all"`.
+Defaults: `overhead.max_prepare` is `"5s"`. `overhead.max_ratio` is `0.30`. `overhead.on_exceed` is `"run-all"`.
 
 Rules:
 
@@ -864,7 +864,7 @@ Search order. The first file that exists is used. If more than one of the in-rep
   "store": { "path": ".skiptrace/store" },
   "ignore": [".git/**", ".skiptrace/**"],
   "outputs": ["**/target/**", "**/build/**", "**/__pycache__/**"],
-  "overhead": { "max_prepare": "5s", "max_ratio": 0.10, "on_exceed": "run-all" },
+  "overhead": { "max_prepare": "5s", "max_ratio": 0.30, "on_exceed": "run-all" },
   "always_run": [],
   "always_skip": []
 }
@@ -1158,7 +1158,7 @@ v1:
 - The JVM opens jars in `~/.m2/repository` and `~/.gradle/caches/modules-2`, so R1 hashes them (zone `deps`) under the helper and strace. Release versions rarely change. SNAPSHOT jars do, and the hash catches that.
 - `Class.forName`, `ServiceLoader`, and reflection load classes from jars or class directories that are opened, so file-level coverage holds at jar granularity. JNI `System.loadLibrary` ends in `dlopen`, which opens the `.so`, so R1 records it.
 - `target/` and `build/` are `outputs`.
-- Maven `test` and `surefire:test`, when the program is `mvn` or `mvnw`, select tests inside that command. skiptrace builds an agent jar under `.skiptrace/agent` and passes it only on the child process's `JAVA_TOOL_OPTIONS`. The agent rewrites JUnit runner classes only and opens a sentinel at each test boundary. Dependencies of a test are the source files and resources opened in its window. A private or static method change selects a test when a class that test opened names the method in its constant pool. Anything else selects every test that lists the changed file. An ambiguous window, class file, or source fails closed and the whole command runs. Per-test sources are left out of the command's file inputs, so editing one does not by itself rerun every test. Directory listings, `pom.xml`, and the other always-inputs stay. A new file changes a directory listing and runs every test. A filtered run keeps command inputs the previous record saw and this run did not open, including a jar only a skipped test loaded. A filtered run that cannot be sliced does not replace the stored record. Gradle commands are not selected this way.
+- Maven `test` and `surefire:test`, when the program is `mvn` or `mvnw`, select tests inside that command. skiptrace builds an agent jar under `.skiptrace/agent` and passes it only on the child process's `JAVA_TOOL_OPTIONS`. The agent rewrites JUnit runner classes only and opens a sentinel at each test boundary. Dependencies of a test are the source files and resources opened in its window. A private or static method change selects a test when a class that test opened names the method in its constant pool. Anything else selects every test that lists the changed file. An ambiguous window, class file, or source fails closed and the whole command runs. Per-test sources are left out of the command's file inputs, so editing one does not by itself rerun every test. Directory listings, `pom.xml`, and the other always-inputs stay. A new file changes a directory listing and runs every test. A filtered run keeps command inputs the previous record saw and this run did not open, including a jar only a skipped test loaded. A filtered run that cannot be sliced does not replace the stored record. The Java strategy owns this selection. The runner asks the factory for a trace selector and does not recognize Maven itself. Gradle commands are not selected this way.
 
 ### 6.4 Node and TypeScript
 
@@ -1172,6 +1172,30 @@ File-level. The tests file names each command. `node --test` that selects more t
 - `npm test`, `pnpm test`, and `yarn test` run the package `test` script in a child process. strace follows that child, so the files the test opens are inputs. Node 24's epoll `io_uring` does not hide those opens (section 7.11). A watch process or a package-manager daemon that keeps running after the traced command exits is outside the trace.
 - Files opened under `node_modules` are inputs. That tree is not an output and not ignored.
 - The checked-in fixtures are `testdata/fixtures/node` (Node's test runner, npm, pnpm, and Yarn Classic), `testdata/fixtures/typescript` (the same, on `.ts` files), and `testdata/fixtures/yarn-berry` (`corepack yarn@4.12.0 test`).
+
+### 6.6 Jest and Vitest
+
+Jest and Vitest stay one process. A file-per-process split pays runner startup once per file, and a shared edit can cost more than the full suite. skiptrace instead records the files each test file loaded, hashes their contents, and the next run is one invocation of the affected files.
+
+The unit of skipping is still a command name in the result list. Each test file is its own name (`web` and `src/a.test.ts` become `web/src/a.test.ts`) and its own record. The record key uses the original argv, not the filtered argv, so a different subset still matches the stored record. One process exit is shared. The summary counts that process duration once.
+
+A file runs when it has no complete passing record, when a recorded input changed, when it failed inside the flaky window, or when `record` mode is on. A file with no report entry is not stored and runs next time. Files the observer opened and no test file's report claimed are inputs of every test file that ran. Recording them on every file can rerun more than the ideal set. Omitting them would be a wrong skip.
+
+`package.json`, `package-lock.json`, `pnpm-lock.yaml`, and `yarn.lock` at the repository root stay inputs of every test file, the same JavaScript always-inputs as section 6.4. The runner config that the command actually loaded is an input because the process opens it.
+
+These commands stay whole. The original argv runs, and skiptrace stores one record for that command:
+
+- Watch mode, coverage, sharding, a browser project, and a typecheck project.
+- A package script joined by a shell operator (`&&`, `|`, `;`, `` ` ``, `$`).
+- Workspace fanout (`npm test --workspaces`, `pnpm -r test`, `yarn workspaces foreach test`).
+- A config or flag the selector does not understand, or a list of test files that fails.
+- Fewer than two test files.
+
+Vitest owns `vitest run` and `vitest --run`, and an `npm` / `pnpm` / `yarn` test script whose `scripts.test` is that command. The report comes from one Vitest process. Vitest 3 is the floor: selection does not require `experimental.recordDependencies` (Vitest 5.1). The module graph of that process attributes an imported module to each test file that imported it, including dynamic imports that ran. Files read with `fs` are not in that graph. The observer supplies them, and they are attached to every test file that ran. Type-only imports are erased before Vitest loads them, so `tsc` stays its own command.
+
+Jest owns `jest` and a package test script whose script is `jest`. Jest's `--onlyChanged` graph is not the skip decision: it has no dynamic `require`. A setup file in the worker records the modules and files that test file loads. Several workers write separate report files and skiptrace unions them. Native ESM (`extensionsToTreatAsEsm`) stays one command. A hook that does not load leaves the command whole.
+
+The package.json that is read is the one in the command's working directory. The process working directory is not used, so a tests file entry with `cwd` `apps/web` selects that package's script. The read does not start a process. A missing package.json leaves the command with the Node strategy, which still owns `node --test`. The runner binary is `node_modules/.bin/<runner>` in that package or in a parent directory up to the repository root. pnpm hoists it to the workspace root. A missing binary leaves the command whole.
 
 ### 6.5 Entity-level tracking (later, not v1)
 
@@ -1341,7 +1365,7 @@ For `python-basic`, one scenario adds `tests/unit/conftest.py` and expects `py/t
 
 ### 8.6 Performance benchmarks
 
-Scripts in `bench/` run each fixture and two larger open-source projects (vendored snapshots, for air-gapped runs) under each observer and under none. They report wall time, CPU time, and events per second. v1 targets: fanotify-helper overhead at most 10 percent of wall time, strace at most 60 percent, and planning 1,000 commands with a warm stat cache in under 2 seconds. A run whose preparation would exceed `min(5s, 0.10 * T_full)` must fall back to running every command, and the test asserts that no command was skipped in that run. A fixture that `git switch`es between two branches, each with a distinct passing input set, must skip on the return switch after GC would have run. These are goals to measure, not measured facts.
+Scripts in `bench/` run each fixture and two larger open-source projects (vendored snapshots, for air-gapped runs) under each observer and under none. They report wall time, CPU time, and events per second. v1 targets: fanotify-helper overhead at most 10 percent of wall time, strace at most 60 percent, and planning 1,000 commands with a warm stat cache in under 2 seconds. A run whose preparation would exceed `min(5s, 0.30 * T_full)` must fall back to running every command, and the test asserts that no command was skipped in that run. A fixture that `git switch`es between two branches, each with a distinct passing input set, must skip on the return switch after GC would have run. These are goals to measure, not measured facts.
 
 ### 8.7 Security tests
 
@@ -1383,7 +1407,7 @@ Decisions L1–L7 and the items below are closed for v1. Draft text elsewhere in
 
 **CLI:** `run`, `record`, `doctor`, `gc`, `version`. No `skiptrace init`.
 
-**Argv:** commands come from the explicit tests file. skiptrace does not inject flags into a command it runs as written. Go package expansion (section 6.1) adds `-count=1` to the per-package commands it creates when `-count` is absent. Gradle expansion uses qualified task paths. Python and Node expansion add no flags.
+**Argv:** commands come from the explicit tests file. skiptrace does not inject flags into a command it runs as written. Go package expansion (section 6.1) adds `-count=1` to the per-package commands it creates when `-count` is absent. Gradle expansion uses qualified task paths. Python and Node expansion add no flags. Jest and Vitest selection (section 6.6) may pass the test-file arguments and the reporter or setup file that records which files each test loaded. The stored command key stays the original argv.
 
 **`always_run` / `always_skip`:** name and cwd selectors only. `always_run` wins. `always_skip` writes no record. No `always_skip_in_ci` and no always-run-by-recorded-input-path.
 
