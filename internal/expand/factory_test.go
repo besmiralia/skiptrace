@@ -182,4 +182,14 @@ func TestBuiltinFactoryOwnsGoAndIgnoresPytest(t *testing.T) {
 	if len(got) != 1 || !reflect.DeepEqual(got[0], one) {
 		t.Fatalf("single package was rewritten: %#v", got)
 	}
+	mvn := model.Command{Name: "java/gson", Argv: []string{"mvn", "test"}, Cwd: "."}
+	if sel := BuiltinFactory().TraceSelector("", mvn); sel == nil || sel.ID() != "java" {
+		t.Fatalf("maven test selector: %v", sel)
+	}
+	if BuiltinFactory().FileSelector("", mvn) != nil {
+		t.Fatal("maven test is not a file selector")
+	}
+	if BuiltinFactory().TraceSelector("", one) != nil {
+		t.Fatal("go test is not a trace selector")
+	}
 }

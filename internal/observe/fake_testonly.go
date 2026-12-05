@@ -19,6 +19,30 @@ type FakeObserver struct {
 	script map[string][]model.Event
 }
 
+// Scripts registered here are visible to every FakeObserver, including the one
+// observe.Select builds. Engine tests cannot reach that instance.
+var (
+	globalFakeMu      sync.Mutex
+	globalFakeScripts map[string][]model.Event
+)
+
+// SetFakeScript registers events for an argv. The key matches FakeObserver.Run.
+func SetFakeScript(argv []string, events []model.Event) {
+	globalFakeMu.Lock()
+	defer globalFakeMu.Unlock()
+	if globalFakeScripts == nil {
+		globalFakeScripts = map[string][]model.Event{}
+	}
+	globalFakeScripts[strings.Join(argv, "\x00")] = append([]model.Event(nil), events...)
+}
+
+// ClearFakeScripts drops every script registered with SetFakeScript.
+func ClearFakeScripts() {
+	globalFakeMu.Lock()
+	defer globalFakeMu.Unlock()
+	globalFakeScripts = nil
+}
+
 func NewFake() *FakeObserver {
 	return &FakeObserver{script: map[string][]model.Event{}}
 }
@@ -38,6 +62,14 @@ func (f *FakeObserver) Run(ctx context.Context, cmd []string, dir string, env []
 	f.mu.Lock()
 	script, ok := f.script[key]
 	f.mu.Unlock()
+	if !ok {
+		globalFakeMu.Lock()
+		if s, hit := globalFakeScripts[key]; hit {
+			script = append([]model.Event(nil), s...)
+			ok = true
+		}
+		globalFakeMu.Unlock()
+	}
 
 	var events []model.Event
 	if ok {

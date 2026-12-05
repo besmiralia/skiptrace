@@ -1,9 +1,11 @@
-// Package java splits Gradle test commands into one command per project.
+// Package java splits Gradle test commands into one command per project and
+// selects Maven tests inside one command.
 //
 // Maven reactor commands stay whole: selecting one module can require other
 // reactor modules, and --also-make runs the test lifecycle in those modules too.
 // Gradle projects are not split into test classes because compilation reads
-// every source in the project.
+// every source in the project. Maven test selection is a TraceSelector: the
+// runner asks the factory, and this strategy rewrites that one command.
 package java
 
 import (

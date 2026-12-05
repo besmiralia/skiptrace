@@ -82,14 +82,19 @@ type execEnv struct {
 	hmac      []byte
 	toolchain string
 	obs       observe.Observer
+	fac       *expand.Factory
 }
 
-func (e execEnv) runWorks(works []workItem, plans []*plan.Item) ([]*CommandResult, bool, error) {
+func (e execEnv) runWorks(works []workItem, plans []*plan.Item, preps []strategy.PreparedRun) ([]*CommandResult, bool, error) {
 	results := make([]*CommandResult, 0, len(works))
 	allOK := true
 	for i := 0; i < len(works); {
 		if works[i].group == nil {
-			cr, err := e.runOne(works[i].cmd, plans[i])
+			var prep strategy.PreparedRun
+			if i < len(preps) {
+				prep = preps[i]
+			}
+			cr, err := e.runOne(works[i].cmd, plans[i], prep)
 			if err != nil {
 				return nil, false, err
 			}
@@ -117,11 +122,15 @@ func (e execEnv) runWorks(works []workItem, plans []*plan.Item) ([]*CommandResul
 	return results, allOK, nil
 }
 
-func (e execEnv) runOne(cmd model.Command, item *plan.Item) (*CommandResult, error) {
+func (e execEnv) runOne(cmd model.Command, item *plan.Item, prep strategy.PreparedRun) (*CommandResult, error) {
 	cr := &CommandResult{Name: cmd.Name, Decision: item.Decision, Reason: item.Reason}
-	if item.Reason == "always_skip" || (item.Decision == plan.DecisionSkip && e.opts.Mode != "record") {
+	if item.Reason == "always_skip" || prep.Skip || (item.Decision == plan.DecisionSkip && e.opts.Mode != "record") {
 		cr.Skipped = true
 		cr.Passed = true
+		if prep.TestsTotal > 0 {
+			cr.TestsRan = prep.TestsRan
+			cr.TestsTotal = prep.TestsTotal
+		}
 		return cr, nil
 	}
 	if e.obs == nil {
@@ -133,9 +142,21 @@ func (e execEnv) runOne(cmd model.Command, item *plan.Item) (*CommandResult, err
 		return cr, nil
 	}
 	argv := cmd.Argv
+	if prep.Argv != nil {
+		argv = prep.Argv
+	}
+	env := os.Environ()
+	if prep.Env != nil {
+		env = prep.Env
+	}
+	cr.ExecutedArgv = append([]string(nil), argv...)
+	if prep.TestsTotal > 0 && prep.Argv != nil {
+		cr.TestsRan = prep.TestsRan
+		cr.TestsTotal = prep.TestsTotal
+	}
 	cwd := filepath.Join(e.repoRoot, filepath.FromSlash(cmd.Cwd))
 	start := time.Now()
-	events, exitCode, stdout, stderr, complete, incomplete, runErr := e.obs.Run(e.ctx, argv, cwd, os.Environ(), e.repoRoot)
+	events, exitCode, stdout, stderr, complete, incomplete, runErr := e.obs.Run(e.ctx, argv, cwd, env, e.repoRoot)
 	elapsed := time.Since(start)
 	cr.DurationMS = elapsed.Milliseconds()
 	if runErr != nil {
@@ -145,7 +166,7 @@ func (e execEnv) runOne(cmd model.Command, item *plan.Item) (*CommandResult, err
 	}
 	cr.ExitCode = exitCode
 	cr.Passed = exitCode == 0
-	recorded, err := e.writeCommandRecord(cmd, events, exitCode, elapsed, stdout, stderr, complete, incomplete, cr.Passed)
+	recorded, err := e.writeCommandRecord(cmd, argv, item.Record, events, exitCode, elapsed, stdout, stderr, complete, incomplete, cr.Passed)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +295,7 @@ func (e execEnv) runGroup(members []workItem, plans []*plan.Item) ([]*CommandRes
 	return results, allOK, nil
 }
 
-func (e execEnv) writeCommandRecord(cmd model.Command, events []model.Event, exitCode int, elapsed time.Duration, stdout, stderr []byte, complete bool, incomplete []string, passed bool) (bool, error) {
+func (e execEnv) writeCommandRecord(cmd model.Command, executed []string, prev *model.Record, events []model.Event, exitCode int, elapsed time.Duration, stdout, stderr []byte, complete bool, incomplete []string, passed bool) (bool, error) {
 	writeRecord := e.opts.Mode == "record" || (!e.opts.ReadOnly && complete && (passed || exitCode != 0))
 	if !writeRecord {
 		return false, nil
@@ -289,7 +310,90 @@ func (e execEnv) writeCommandRecord(cmd model.Command, events []model.Event, exi
 			b.MarkIncomplete(r)
 		}
 	}
-	return e.finishRecord(b, cmd, exitCode, elapsed, stdout, stderr)
+	rec, err := b.Build(cmd, e.finishEnv(), exitCode, elapsed, stdout, stderr, e.toolchain)
+	if err != nil {
+		return false, err
+	}
+	if e.fac != nil {
+		if sel := e.fac.TraceSelector(e.repoRoot, cmd); sel != nil {
+			// A rewritten trace that cannot be sliced is a partial input set.
+			// Leaving the previous record in place keeps the next run honest.
+			if !sel.Finish(strategy.FinishInput{
+				RepoRoot: e.repoRoot,
+				Rec:      rec,
+				Events:   events,
+				Executed: executed,
+				Original: cmd.Argv,
+				Prev:     prev,
+			}) {
+				return false, nil
+			}
+		}
+	}
+	if rec.Observer.Complete && (rec.Result.Status == "pass" || rec.Result.Status == "fail") {
+		if err := e.st.WriteRecord(rec); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// prepareTraces asks each whole command's trace selector how to start it.
+// Commands that already belong to a file group are left on that path. A
+// selector can turn a matched skip into a subset run, or leave it skipped.
+func prepareTraces(ctx context.Context, fac *expand.Factory, opts Options, cfg *config.Config, repoRoot string, works []workItem, plans []*plan.Item) ([]strategy.PreparedRun, error) {
+	preps := make([]strategy.PreparedRun, len(works))
+	if fac == nil {
+		return preps, nil
+	}
+	env := os.Environ()
+	for i, w := range works {
+		if w.group != nil || plans[i].Reason == "always_skip" {
+			continue
+		}
+		sel := fac.TraceSelector(repoRoot, w.cmd)
+		if sel == nil {
+			continue
+		}
+		narrow := opts.Mode == "run" && plans[i].Reason == "matched" && plans[i].Record != nil
+		if narrow {
+			mismatch, err := record.FirstMismatch(repoRoot, cfg, plans[i].Record.Inputs)
+			if err != nil {
+				return nil, err
+			}
+			if mismatch != nil {
+				narrow = false
+				plans[i].Decision = plan.DecisionRun
+				plans[i].Reason = "inputs_changed"
+				plans[i].Mismatch = mismatch
+			}
+		}
+		prep, err := sel.Prepare(ctx, strategy.PrepareInput{
+			RepoRoot: repoRoot,
+			Cmd:      w.cmd,
+			Prev:     plans[i].Record,
+			Mode:     opts.Mode,
+			Narrow:   narrow,
+			Environ:  env,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if prep.Run {
+			plans[i].Decision = plan.DecisionRun
+			if prep.Reason != "" {
+				plans[i].Reason = prep.Reason
+			}
+		}
+		if prep.Skip {
+			plans[i].Decision = plan.DecisionSkip
+			if prep.Reason != "" {
+				plans[i].Reason = prep.Reason
+			}
+		}
+		preps[i] = prep
+	}
+	return preps, nil
 }
 
 func (e execEnv) writePathRecord(cmd model.Command, paths []string, exitCode int, elapsed time.Duration, stdout, stderr []byte) (bool, error) {

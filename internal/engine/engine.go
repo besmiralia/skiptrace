@@ -41,6 +41,13 @@ type CommandResult struct {
 	ExitCode int
 	// DurationMS is how long the command process ran. It stays 0 when the command was skipped.
 	DurationMS int64
+	// ExecutedArgv is the argv passed to the observer. It is nil when the command was not started.
+	ExecutedArgv []string
+	// TestsRan and TestsTotal are set when a trace selector filtered the command or skipped it.
+	// TestsTotal is the number of stored tests. TestsRan is how many of those ran, 0 when the command was skipped.
+	// Both stay 0 when no selector filtered or skipped the command.
+	TestsRan   int
+	TestsTotal int
 }
 
 type Options struct {
@@ -168,16 +175,7 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		}
 	}
 
-	needRun := opts.Mode == "record"
-	for _, item := range plans {
-		if item.Reason == "always_skip" {
-			continue
-		}
-		if item.Decision != plan.DecisionSkip {
-			needRun = true
-			break
-		}
-	}
+	needRun := commandNeedsRun(opts, plans, false)
 
 	obsKind := opts.Observer
 	if obsKind == "" {
@@ -192,16 +190,23 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		revokeSkips(plans, "observer_incomplete")
 		needRun = true
 	}
+	if needRun && overhead.OverBudget(clock, budgetLimit, oh.Disabled) && oh.OnExceed == "run-all" {
+		overheadExceeded = true
+		revokeSkips(plans, "overhead_budget")
+		needRun = true
+	}
+
+	// A trace selector can turn a matched skip into a subset run, or leave the
+	// command skipped. Do that after the reasons that force every command to run.
+	preps, err := prepareTraces(ctx, fac, opts, cfg, repoRoot, works, plans)
+	if err != nil {
+		_ = candidate.Close()
+		return nil, err
+	}
+	needRun = commandNeedsRun(opts, plans, opts.Mode == "run" && !observerReady)
 
 	var obs observe.Observer
 	if needRun {
-		if overhead.OverBudget(clock, budgetLimit, oh.Disabled) {
-			overheadExceeded = true
-			if oh.OnExceed == "run-all" {
-				revokeSkips(plans, "overhead_budget")
-				needRun = true
-			}
-		}
 		obs = candidate
 		defer obs.Close()
 	} else {
@@ -223,8 +228,8 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	}
 	items, allOK, err := execEnv{
 		ctx: ctx, opts: opts, repoRoot: repoRoot, cfg: cfg, st: st,
-		hmac: hmacKey, toolchain: toolchain, obs: obs,
-	}.runWorks(works, plans)
+		hmac: hmacKey, toolchain: toolchain, obs: obs, fac: fac,
+	}.runWorks(works, plans, preps)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +243,21 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	}
 	rr.TotalMS = clock.Elapsed().Milliseconds()
 	return rr, nil
+}
+
+func commandNeedsRun(opts Options, plans []*plan.Item, force bool) bool {
+	if opts.Mode == "record" || force {
+		return true
+	}
+	for _, item := range plans {
+		if item.Reason == "always_skip" {
+			continue
+		}
+		if item.Decision != plan.DecisionSkip {
+			return true
+		}
+	}
+	return false
 }
 
 func kernelRelease() string {

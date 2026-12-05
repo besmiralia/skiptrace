@@ -81,3 +81,64 @@ type FileFacts struct {
 	Passed      bool
 	StatusKnown bool
 }
+
+// TraceSelector selects tests inside one command from a previous trace.
+// The command stays one record. Expand leaves it whole. FileSelector is the
+// other in-process shape: one process, one record per test file.
+//
+// The engine asks the factory. A strategy that does not implement
+// TraceSelector runs as plan left it.
+type TraceSelector interface {
+	Strategy
+	// Owns reports whether this command is selected inside one process.
+	// It may read files in the command working directory. It does not start
+	// a process. Applies can stay false, so Expand does not claim the command.
+	Owns(repoRoot string, cmd model.Command) bool
+	// Prepare chooses the child argv and environment. A zero PreparedRun
+	// runs the command as planned. narrow is true when the command inputs
+	// still match a previous passing record, so the strategy may skip or
+	// rewrite argv. Return a non-nil error only when ctx is done.
+	Prepare(ctx context.Context, in PrepareInput) (PreparedRun, error)
+	// Finish stores selection state on rec. It returns false when a rewritten
+	// argv produced a trace that must not replace the previous record. A run
+	// of the original argv returns true.
+	Finish(in FinishInput) bool
+}
+
+// PrepareInput is what the engine knows before it starts one command.
+type PrepareInput struct {
+	RepoRoot string
+	Cmd      model.Command
+	Prev     *model.Record
+	// Mode is "run" or "record".
+	Mode string
+	// Narrow is true when command inputs still match Prev.
+	Narrow bool
+	// Environ is the parent environment, as KEY=VALUE entries.
+	Environ []string
+}
+
+// PreparedRun is how one command starts. Argv nil keeps Cmd.Argv. Env nil
+// keeps Environ. The stored command key stays Cmd.Argv either way.
+type PreparedRun struct {
+	Argv []string
+	Env  []string
+	// Skip means the process is not started.
+	Skip bool
+	// Run means a planned skip must start.
+	Run bool
+	// Reason replaces the plan reason when set.
+	Reason     string
+	TestsRan   int
+	TestsTotal int
+}
+
+// FinishInput is the trace of the command that just ran.
+type FinishInput struct {
+	RepoRoot string
+	Rec      *model.Record
+	Events   []model.Event
+	Executed []string
+	Original []string
+	Prev     *model.Record
+}
