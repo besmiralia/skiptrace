@@ -23,7 +23,7 @@ Besmir decided these. The spec treats them as fixed.
 | R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). v1 still requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
 | R4 | **Closed for v1:** config file is JSON `skiptrace.json` at the repository root (see section 4.5 search order). Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
-Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s`, configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
+Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s` and 30 percent of the recorded suite (`overhead.max_ratio` `0.30`), configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
 
 ## Contents
 
@@ -137,7 +137,7 @@ Preparation is everything before the first test command starts, plus any plannin
 ```json
 "overhead": {
   "max_prepare": "120s",
-  "max_ratio": 0.10,
+  "max_ratio": 0.30,
   "on_exceed": "run-all"
 }
 ```
@@ -152,7 +152,7 @@ else:
     budget = overhead.max_prepare
 ```
 
-Defaults: `overhead.max_prepare` is `"5s"`. `overhead.max_ratio` is `0.10`. `overhead.on_exceed` is `"run-all"`.
+Defaults: `overhead.max_prepare` is `"5s"`. `overhead.max_ratio` is `0.30`. `overhead.on_exceed` is `"run-all"`.
 
 Rules:
 
@@ -864,7 +864,7 @@ Search order. The first file that exists is used. If more than one of the in-rep
   "store": { "path": ".skiptrace/store" },
   "ignore": [".git/**", ".skiptrace/**"],
   "outputs": ["**/target/**", "**/build/**", "**/__pycache__/**"],
-  "overhead": { "max_prepare": "5s", "max_ratio": 0.10, "on_exceed": "run-all" },
+  "overhead": { "max_prepare": "5s", "max_ratio": 0.30, "on_exceed": "run-all" },
   "always_run": [],
   "always_skip": []
 }
@@ -1368,7 +1368,7 @@ For `python-basic`, one scenario adds `tests/unit/conftest.py` and expects `py/t
 
 ### 8.6 Performance benchmarks
 
-Scripts in `bench/` run each fixture and two larger open-source projects (vendored snapshots, for air-gapped runs) under each observer and under none. They report wall time, CPU time, and events per second. v1 targets: fanotify-helper overhead at most 10 percent of wall time, strace at most 60 percent, and planning 1,000 commands with a warm stat cache in under 2 seconds. A run whose preparation would exceed `min(5s, 0.10 * T_full)` must fall back to running every command, and the test asserts that no command was skipped in that run. A fixture that `git switch`es between two branches, each with a distinct passing input set, must skip on the return switch after GC would have run. These are goals to measure, not measured facts.
+Scripts in `bench/` run each fixture and two larger open-source projects (vendored snapshots, for air-gapped runs) under each observer and under none. They report wall time, CPU time, and events per second. v1 targets: fanotify-helper overhead at most 10 percent of wall time, strace at most 60 percent, and planning 1,000 commands with a warm stat cache in under 2 seconds. A run whose preparation would exceed `min(5s, 0.30 * T_full)` must fall back to running every command, and the test asserts that no command was skipped in that run. A fixture that `git switch`es between two branches, each with a distinct passing input set, must skip on the return switch after GC would have run. These are goals to measure, not measured facts.
 
 ### 8.7 Security tests
 
