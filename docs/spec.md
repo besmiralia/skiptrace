@@ -1176,6 +1176,30 @@ File-level. The tests file names each command. `node --test` that selects more t
 - Files opened under `node_modules` are inputs. That tree is not an output and not ignored.
 - The checked-in fixtures are `testdata/fixtures/node` (Node's test runner, npm, pnpm, and Yarn Classic), `testdata/fixtures/typescript` (the same, on `.ts` files), and `testdata/fixtures/yarn-berry` (`corepack yarn@4.12.0 test`).
 
+### 6.6 Jest and Vitest
+
+Jest and Vitest stay one process. A file-per-process split pays runner startup once per file, and a shared edit can cost more than the full suite. skiptrace instead records the files each test file loaded, hashes their contents, and the next run is one invocation of the affected files.
+
+The unit of skipping is still a command name in the result list. Each test file is its own name (`web` and `src/a.test.ts` become `web/src/a.test.ts`) and its own record. The record key uses the original argv, not the filtered argv, so a different subset still matches the stored record. One process exit is shared. The summary counts that process duration once.
+
+A file runs when it has no complete passing record, when a recorded input changed, when it failed inside the flaky window, or when `record` mode is on. A file with no report entry is not stored and runs next time. Files the observer opened and no test file's report claimed are inputs of every test file that ran. Recording them on every file can rerun more than the ideal set. Omitting them would be a wrong skip.
+
+`package.json`, `package-lock.json`, `pnpm-lock.yaml`, and `yarn.lock` at the repository root stay inputs of every test file, the same JavaScript always-inputs as section 6.4. The runner config that the command actually loaded is an input because the process opens it.
+
+These commands stay whole. The original argv runs, and skiptrace stores one record for that command:
+
+- Watch mode, coverage, sharding, a browser project, and a typecheck project.
+- A package script joined by a shell operator (`&&`, `|`, `;`, `` ` ``, `$`).
+- Workspace fanout (`npm test --workspaces`, `pnpm -r test`, `yarn workspaces foreach test`).
+- A config or flag the selector does not understand, or a list of test files that fails.
+- Fewer than two test files.
+
+Vitest owns `vitest run` and `vitest --run`, and an `npm` / `pnpm` / `yarn` test script whose `scripts.test` is that command. The report comes from one Vitest process. Vitest 3 is the floor: selection does not require `experimental.recordDependencies` (Vitest 5.1). The module graph of that process attributes an imported module to each test file that imported it, including dynamic imports that ran. Files read with `fs` are not in that graph. The observer supplies them, and they are attached to every test file that ran. Type-only imports are erased before Vitest loads them, so `tsc` stays its own command.
+
+Jest owns `jest` and a package test script whose script is `jest`. Jest's `--onlyChanged` graph is not the skip decision: it has no dynamic `require`. A setup file in the worker records the modules and files that test file loads. Several workers write separate report files and skiptrace unions them. Native ESM (`extensionsToTreatAsEsm`) stays one command. A hook that does not load leaves the command whole.
+
+Applies for these two selectors may read `package.json` to see `scripts.test`. It does not start a process. A missing package.json makes Applies false, and the Node strategy still owns `node --test`.
+
 ### 6.5 Entity-level tracking (later, not v1)
 
 Entity-level tracking narrows a file input to the parts of the file that the command used. A change to an unused function in a read file would then not rerun the command.
@@ -1386,7 +1410,7 @@ Decisions L1–L7 and the items below are closed for v1. Draft text elsewhere in
 
 **CLI:** `run`, `record`, `doctor`, `gc`, `version`. No `skiptrace init`.
 
-**Argv:** commands come from the explicit tests file. skiptrace does not inject flags into a command it runs as written. Go package expansion (section 6.1) adds `-count=1` to the per-package commands it creates when `-count` is absent. Gradle expansion uses qualified task paths. Python and Node expansion add no flags.
+**Argv:** commands come from the explicit tests file. skiptrace does not inject flags into a command it runs as written. Go package expansion (section 6.1) adds `-count=1` to the per-package commands it creates when `-count` is absent. Gradle expansion uses qualified task paths. Python and Node expansion add no flags. Jest and Vitest selection (section 6.6) may pass the test-file arguments and the reporter or setup file that records which files each test loaded. The stored command key stays the original argv.
 
 **`always_run` / `always_skip`:** name and cwd selectors only. `always_run` wins. `always_skip` writes no record. No `always_skip_in_ci` and no always-run-by-recorded-input-path.
 

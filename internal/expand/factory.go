@@ -75,6 +75,23 @@ func (f *Factory) Commands(ctx context.Context, cfg *config.Config, repoRoot str
 	return out, nil
 }
 
+// FileSelector returns the first strategy that owns argv and can select
+// test files inside one process. It returns nil when the owner splits the
+// command into processes instead, or when no strategy owns argv.
+func (f *Factory) FileSelector(argv []string) strategy.FileSelector {
+	if f == nil {
+		return nil
+	}
+	for _, s := range f.strategies {
+		sel, ok := s.(strategy.FileSelector)
+		if !ok || !s.Applies(argv) {
+			continue
+		}
+		return sel
+	}
+	return nil
+}
+
 func (f *Factory) expandOne(ctx context.Context, repoRoot string, cmd model.Command) ([]model.Command, error) {
 	for _, s := range f.strategies {
 		if !s.Applies(cmd.Argv) {

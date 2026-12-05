@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/besmiralia/skiptrace/internal/observe"
 	"github.com/besmiralia/skiptrace/internal/overhead"
 	"github.com/besmiralia/skiptrace/internal/plan"
-	"github.com/besmiralia/skiptrace/internal/record"
 	"github.com/besmiralia/skiptrace/internal/store"
 )
 
@@ -54,6 +52,8 @@ type Options struct {
 	OverheadBudget   time.Duration
 	NoOverheadBudget bool
 	PrepareSleep     time.Duration
+	// Factory overrides language expansion. Nil uses the built-in strategies.
+	Factory *expand.Factory
 }
 
 func GoToolchainVersion() string {
@@ -103,7 +103,15 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	commands, err = expand.BuiltinFactory().Commands(ctx, cfg, repoRoot, commands)
+	fac := opts.Factory
+	if fac == nil {
+		fac = expand.BuiltinFactory()
+	}
+	commands, err = fac.Commands(ctx, cfg, repoRoot, commands)
+	if err != nil {
+		return nil, err
+	}
+	works, err := attachSelectors(ctx, fac, cfg, repoRoot, commands)
 	if err != nil {
 		return nil, err
 	}
@@ -121,18 +129,19 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	oh := overhead.SettingsFromConfig(cfg, opts.OverheadBudget, opts.NoOverheadBudget)
 	var tFull int64
 	known := 0
-	for _, cmd := range commands {
-		if d, ok, _ := plan.NewestPassDurationMS(cmd, st, repoRoot, hmacKey, cfg, toolchain); ok {
+	for _, w := range works {
+		if d, ok, _ := plan.NewestPassDurationMS(w.cmd, st, repoRoot, hmacKey, cfg, toolchain); ok {
 			tFull += d
 			known++
 		}
 	}
-	budgetLimit := oh.ComputeLimit(len(commands), tFull, known)
+	budgetLimit := oh.ComputeLimit(len(works), tFull, known)
 
-	plans := make([]*plan.Item, 0, len(commands))
+	plans := make([]*plan.Item, 0, len(works))
 	overheadExceeded := overhead.OverBudget(clock, budgetLimit, oh.Disabled)
 
-	for _, cmd := range commands {
+	for _, w := range works {
+		cmd := w.cmd
 		item, err := plan.Plan(cmd, st, repoRoot, hmacKey, cfg, toolchain)
 		// always_skip handled in Plan
 		if err != nil {
@@ -212,78 +221,14 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	if obs != nil {
 		rr.Observer = obs.Name()
 	}
-	allOK := true
-
-	for idx, cmd := range commands {
-		item := plans[idx]
-		cr := &CommandResult{Name: cmd.Name, Decision: item.Decision, Reason: item.Reason}
-		if item.Reason == "always_skip" {
-			cr.Skipped = true
-			cr.Passed = true
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-		if item.Decision == plan.DecisionSkip && opts.Mode != "record" {
-			cr.Skipped = true
-			cr.Passed = true
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-		if obs == nil {
-			cr.Passed = false
-			cr.ExitCode = 1
-			if cr.Reason == "" {
-				cr.Reason = "observer_unavailable"
-			}
-			allOK = false
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-
-		cwd := filepath.Join(repoRoot, filepath.FromSlash(cmd.Cwd))
-		childEnv := os.Environ()
-		start := time.Now()
-		events, exitCode, stdout, stderr, complete, incomplete, runErr := obs.Run(ctx, cmd.Argv, cwd, childEnv, repoRoot)
-		elapsed := time.Since(start)
-		cr.DurationMS = elapsed.Milliseconds()
-		if runErr != nil {
-			cr.Passed = false
-			cr.ExitCode = 1
-			allOK = false
-			rr.Items = append(rr.Items, cr)
-			continue
-		}
-		cr.ExitCode = exitCode
-		cr.Passed = exitCode == 0
-		if !cr.Passed {
-			allOK = false
-		}
-
-		writeRecord := opts.Mode == "record" || (!opts.ReadOnly && complete && (cr.Passed || exitCode != 0))
-		if writeRecord {
-			b := record.NewBuilder(repoRoot, cfg)
-			b.Observer = obs.Name()
-			b.Kernel = kernelRelease()
-			b.AddEvents(events...)
-			if !complete {
-				b.Complete = false
-				for _, r := range incomplete {
-					b.MarkIncomplete(r)
-				}
-			}
-			envMap := envkey.BuildEnvMap(hmacKey, &cfg.Env)
-			rec, err := b.Build(cmd, envMap, exitCode, elapsed, stdout, stderr, toolchain)
-			if err != nil {
-				return nil, err
-			}
-			if rec.Observer.Complete && (rec.Result.Status == "pass" || rec.Result.Status == "fail") {
-				if err := st.WriteRecord(rec); err == nil {
-					cr.Recorded = true
-				}
-			}
-		}
-		rr.Items = append(rr.Items, cr)
+	items, allOK, err := execEnv{
+		ctx: ctx, opts: opts, repoRoot: repoRoot, cfg: cfg, st: st,
+		hmac: hmacKey, toolchain: toolchain, obs: obs,
+	}.runWorks(works, plans)
+	if err != nil {
+		return nil, err
 	}
+	rr.Items = items
 
 	rr.AllPassed = allOK
 	if allOK {
