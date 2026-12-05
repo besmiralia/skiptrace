@@ -1,6 +1,6 @@
 //go:build skiptrace_fake
 
-package engine_test
+package java_test
 
 import (
 	"context"

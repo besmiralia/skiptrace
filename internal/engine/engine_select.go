@@ -339,8 +339,8 @@ func (e execEnv) writeCommandRecord(cmd model.Command, executed []string, prev *
 }
 
 // prepareTraces asks each whole command's trace selector how to start it.
-// File groups keep the Jest and Vitest path and are left alone. A selector
-// can turn a matched skip into a subset run, or into tests_matched.
+// Commands that already belong to a file group are left on that path. A
+// selector can turn a matched skip into a subset run, or leave it skipped.
 func prepareTraces(ctx context.Context, fac *expand.Factory, opts Options, cfg *config.Config, repoRoot string, works []workItem, plans []*plan.Item) ([]strategy.PreparedRun, error) {
 	preps := make([]strategy.PreparedRun, len(works))
 	if fac == nil {

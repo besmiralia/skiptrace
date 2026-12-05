@@ -196,8 +196,8 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 		needRun = true
 	}
 
-	// A trace selector can turn a matched skip into a subset run, or into
-	// tests_matched. Do that after the reasons that force every command to run.
+	// A trace selector can turn a matched skip into a subset run, or leave the
+	// command skipped. Do that after the reasons that force every command to run.
 	preps, err := prepareTraces(ctx, fac, opts, cfg, repoRoot, works, plans)
 	if err != nil {
 		_ = candidate.Close()
