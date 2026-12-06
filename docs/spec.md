@@ -20,8 +20,8 @@ Besmir decided these. The spec treats them as fixed.
 | L7 | v1 scope: core engine, CLI, and working CI examples for Go, Python, and Java, with fixture projects for each language and an air-gap-friendly GitHub Actions workflow. |
 | R1 | Overhead budget (section 1.5). Preparation must not cost more than the tests it might skip. If it would, skiptrace stops planning and runs every command. |
 | R2 | Branch switching (section 3.15). Records are not partitioned by branch. One local store is shared across branches and worktrees of the same repository. GC keeps distinct input sets so switching back still hits. |
-| R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). v1 still requires `skiptrace.json` plus an explicit tests file (path in `tests`, typically `tests.json`). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
-| R4 | **Closed for v1:** config file is JSON `skiptrace.json` at the repository root (see section 4.5 search order). Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
+| R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). Commands come from an explicit tests file (`tests.json` by default). `skiptrace.json` is optional; a missing file uses the built-in defaults (section 4.5). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
+| R4 | **Closed for v1:** config is optional JSON. When present it is `skiptrace.json` at the repository root, or another path in the section 4.5 search order. A missing file uses built-in defaults. Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
 Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s` and 30 percent of the recorded suite (`overhead.max_ratio` `0.30`), configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
 
@@ -690,7 +690,7 @@ See Q24.
 
 ## 4. CLI interface and commands
 
-**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). `run` and `record` expand a command that selects more than one unit (sections 6.1–6.4). skiptrace does not inject `-count=1` into a command it did not expand. Config is JSON (`skiptrace.json` plus explicit tests file) only.
+**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). `run` and `record` expand a command that selects more than one unit (sections 6.1–6.4). skiptrace does not inject `-count=1` into a command it did not expand. Config is JSON only. `skiptrace.json` is optional; defaults apply when it is absent.
 
 ### 4.1 Global flags
 
@@ -844,12 +844,12 @@ Search order. The first file that exists is used. If more than one of the in-rep
 
 1. `--config PATH`
 2. `SKIPTRACE_CONFIG`
-3. `<repo>/skiptrace.json` (the file to commit; recommended)
-4. `<repo>/.skiptrace.json` (accepted alternate)
-5. `<repo>/.skiptrace/config.json` (still accepted)
-6. none: built-in defaults (v1 still requires an explicit tests file path when using a config)
+3. `<repo>/skiptrace.json`
+4. `<repo>/.skiptrace.json`
+5. `<repo>/.skiptrace/config.json`
+6. none: built-in defaults. `run` and `record` still read the tests file (`tests.json` unless `tests` names another path).
 
-`skiptrace.json` at the repository root is the low-friction default. It is visible in the tree, it does not require a `.skiptrace/` directory, and it is the only file an adopting repository has to add.
+`skiptrace.json` is optional. Omit it and the defaults in the example below apply. A field left out of a config file keeps its default. The tests file is the file an adopting repository adds.
 
 
 ```json

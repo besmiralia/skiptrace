@@ -71,7 +71,7 @@ Building from this repository is in [docs/developer.md](docs/developer.md).
 
 ## First run
 
-Commit the two files in the next section, then from the repository root:
+Add `tests.json`, described in the next section, then from the repository root:
 
 ```bash
 skiptrace doctor
@@ -85,9 +85,11 @@ skiptrace run
 
 `skiptrace gc` deletes old records from the local store. `skiptrace version` prints the release tag and commit, or `dev` for a binary built from source.
 
-## The two files
+## The tests file
 
-`skiptrace.json` at the repository root names policy. `tests.json` (the path in `tests`) names the commands you already run.
+`tests.json` names the commands you already run. `run` and `record` require it. `doctor` does not read either file.
+
+`skiptrace.json` is optional. With no config file, skiptrace uses the defaults below. Write one only to change a default, such as `always_run`, `ignore`, or the preparation cap. A field you leave out of that file keeps its default. `tests` defaults to `tests.json`.
 
 ```json
 {
@@ -95,6 +97,8 @@ skiptrace run
   "tests": "tests.json",
   "store": { "path": ".skiptrace/store" },
   "observer": { "kind": "auto" },
+  "ignore": [".git/**", ".skiptrace/**"],
+  "outputs": ["**/target/**", "**/build/**", "**/__pycache__/**"],
   "overhead": {
     "max_prepare": "5s",
     "max_ratio": 0.30,
@@ -133,9 +137,9 @@ Config search order, first match wins:
 4. `.skiptrace.json`
 5. `.skiptrace/config.json`
 
-If more than one of the last three exists, skiptrace stops and asks for `--config`. `--repo PATH` sets the repository root when the current directory is outside it.
+If none of these exist, the defaults above are used. If more than one of the last three exists, skiptrace stops and asks for `--config`. `--repo PATH` sets the repository root when the current directory is outside it.
 
-`.skiptrace/` is gitignored. Commit the two JSON files, not the store.
+`.skiptrace/` is gitignored. Commit `tests.json`. Commit `skiptrace.json` when you change a default. Do not commit the store.
 
 Commands run one at a time, in the order they appear. A command with no row in the table above skips or runs as a whole: one command for the entire suite reruns all of it when any recorded input changes.
 
@@ -220,7 +224,7 @@ jobs:
 
 `version: v1.5.0` is the CLI this step installs. `latest` follows the newest GitHub Release instead. `@latest` on `uses` is the action ref: a push to `main` moves it. Pin that ref to a commit SHA when the step itself should stay still.
 
-`run` is one shell script. skiptrace traces `bash -lc` of that string. That script skips or runs as a whole. A tests file is how one suite becomes tests that skip separately. An empty `run` keeps the tests file. A `skiptrace.json` in the repository still supplies policy (ignore globs, store path); its tests path is not used when `run` is set. With no config file, the defaults are what runs.
+`run` is one shell script. skiptrace traces `bash -lc` of that string. That script skips or runs as a whole, and the repository needs neither `tests.json` nor `skiptrace.json`. A tests file is how one suite becomes tests that skip separately. An empty `run` uses `tests.json`. A `skiptrace.json` in the repository still supplies policy (ignore globs, store path); its tests path is not used when `run` is set. With no config file, the defaults above are what runs.
 
 ```yaml
       - uses: besmiralia/skiptrace@latest

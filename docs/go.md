@@ -18,14 +18,7 @@ A Go `go test` command that can select more than one package becomes one command
 
 The name gains the package directory: `go` and `./orders` become `go/orders`, running `go test -count=1 ./orders`. Packages with no tests are left out. A package that imports them still records their source, because `go test` opens those files.
 
-```json
-{
-  "version": 1,
-  "tests": "tests.json",
-  "store": { "path": ".skiptrace/store" },
-  "observer": { "kind": "auto" }
-}
-```
+Omit `skiptrace.json` and these defaults apply: tests file `tests.json`, store `.skiptrace/store`, observer `auto`. Write the file only to change one of them.
 
 Download modules before the run if the tests should work offline (`go mod download`, `GOPROXY=off`).
 
