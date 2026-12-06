@@ -3,7 +3,7 @@
   "tests": "tests.json",
   "store": { "path": ".skiptrace/store" },
   "overhead": {
-    "max_prepare": "120s",
+    "max_prepare": "30s",
     "max_ratio": 1.0
   }
 }
