@@ -126,4 +126,28 @@ PATH="$tmp/bin:/usr/bin:/bin" GITHUB_PATH="$pathfile" GITHUB_OUTPUT="$outf" SKIP
 PATH="$tmp/bin-extra:/usr/bin:/bin" GITHUB_PATH="$pathfile" GITHUB_OUTPUT="$outf" SKIPTRACE_BIN="$fake" bash "$install"
 [[ "$(cat "$pathfile")" == "$tmp/bin" ]] || { echo "install path prefix: $(cat "$pathfile")"; exit 1; }
 
+yaml=$(mktemp -d)
+printf '%s\n' 'version: 1
+store:
+  path: .skiptrace/store
+ignore:
+  - ".git/**"' > "$yaml/skiptrace.yaml"
+got=$(bash "$store" "$yaml" "$yaml/skiptrace.yaml")
+[[ "$got" == "$yaml/.skiptrace/store" ]] || { echo "yaml store relative: $got"; exit 1; }
+printf '%s\n' 'store:
+  path: /var/skiptrace' > "$yaml/abs.yaml"
+got=$(bash "$store" "$yaml" "$yaml/abs.yaml")
+[[ "$got" == "/var/skiptrace" ]] || { echo "yaml store absolute: $got"; exit 1; }
+got=$(bash "$store" "$yaml")
+[[ "$got" == "$yaml/.skiptrace/store" ]] || { echo "yaml store search: $got"; exit 1; }
+got=$(SKIPTRACE_REPO_ROOT="$yaml" SKIPTRACE_RUN_SCRIPT='pnpm test' bash "$prep" 2>"$yaml/prep-err") || { echo "prepare yaml: $(cat "$yaml/prep-err")"; exit 1; }
+[[ -f "$got" ]] || { echo "prepare yaml config missing: $got"; exit 1; }
+jq -e '.store.path == ".skiptrace/store" and .ignore == [".git/**"] and .tests != "tests.yaml"' "$got" >/dev/null
+cp "$yaml/skiptrace.yaml" "$yaml/skiptrace.json"
+if bash "$store" "$yaml" >/dev/null 2>"$yaml/err"; then
+  echo "yaml and json together should fail" >&2
+  exit 1
+fi
+grep -q "multiple config files" "$yaml/err" || { echo "multiple message: $(cat "$yaml/err")"; exit 1; }
+
 echo "action helpers ok"

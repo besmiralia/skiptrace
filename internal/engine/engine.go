@@ -99,6 +99,13 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfgPath == "" {
+		name, err := config.ResolveDefaultTestsFile(repoRoot)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Tests = name
+	}
 	if opts.PrepareSleep == 0 {
 		if v := os.Getenv("SKIPTRACE_TEST_PREPARE_SLEEP"); v != "" {
 			if d, e := time.ParseDuration(v); e == nil {

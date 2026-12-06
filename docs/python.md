@@ -4,16 +4,11 @@ Eligible `pytest` and `python -m unittest discover` commands become one command 
 
 skiptrace reads the tree and the pytest config. It does not run pytest's collector.
 
-```json
-{
-  "commands": [
-    {
-      "name": "py",
-      "argv": ["python3", "-m", "pytest", "-q", "tests"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: py
+    argv: [python3, -m, pytest, -q, tests]
+    cwd: .
 ```
 
 The name gains the file path: `py` and `tests/test_orders.py` become `py/tests/test_orders.py`. Filename patterns default to `test_*.py` and `*_test.py`. `pytest.ini`, `.pytest.ini`, `pyproject.toml` (`[tool.pytest.ini_options]`), `tox.ini` (`[pytest]`), and `setup.cfg` (`[tool:pytest]`) supply `python_files`, `testpaths`, `norecursedirs`, and `addopts` when those files parse. `--ignore` and `--ignore-glob` are honored.
@@ -22,16 +17,11 @@ Point `argv` at the interpreter that has the test dependencies, for example a vi
 
 The standard-library runner works the same way:
 
-```json
-{
-  "commands": [
-    {
-      "name": "py",
-      "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: py
+    argv: [python3, -m, unittest, discover, -s, tests, -p, "test_*.py"]
+    cwd: .
 ```
 
 For unittest discovery, the import root must match the command's working directory. The root is `-t` when you pass it, and the start directory otherwise. With a different start directory and `-t .`, the start directory must be a package. For example, use `discover -s tests -t .` when `tests` is a package. The child command is `python -m unittest <file>` plus the flags that are not discovery options.

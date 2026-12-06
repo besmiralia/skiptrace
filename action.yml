@@ -19,7 +19,7 @@ inputs:
     description: Directory for run, relative to the repository root. Empty is the root.
     default: ""
   config:
-    description: Config file passed to --config. Empty uses skiptrace's search order, including SKIPTRACE_CONFIG.
+    description: Config file passed to --config (skiptrace.yaml or skiptrace.json). Empty uses skiptrace's search order, including SKIPTRACE_CONFIG.
     default: ""
   repo:
     description: Repository root passed to --repo.

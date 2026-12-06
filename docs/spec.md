@@ -20,10 +20,10 @@ Besmir decided these. The spec treats them as fixed.
 | L7 | v1 scope: core engine, CLI, and working CI examples for Go, Python, and Java, with fixture projects for each language and an air-gap-friendly GitHub Actions workflow. |
 | R1 | Overhead budget (section 1.5). Preparation must not cost more than the tests it might skip. If it would, skiptrace stops planning and runs every command. |
 | R2 | Branch switching (section 3.15). Records are not partitioned by branch. One local store is shared across branches and worktrees of the same repository. GC keeps distinct input sets so switching back still hits. |
-| R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). Commands come from an explicit tests file (`tests.json` by default). `skiptrace.json` is optional; a missing file uses the built-in defaults (section 4.5). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
-| R4 | **Closed for v1:** config is optional JSON. When present it is `skiptrace.json` at the repository root, or another path in the section 4.5 search order. A missing file uses built-in defaults. Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
+| R3 | Each language is a strategy. The factory in `internal/expand` tries them in order and the first strategy whose `Applies` is true owns the command. `go test` is expanded with `go list` into one command per package (section 6.1). pytest and unittest are expanded by test file without running a collector (section 6.2). Eligible Gradle tests are expanded by project without invoking the build. Maven reactors stay whole (section 6.3). `node --test`, and npm, pnpm, and yarn test commands that run it, are expanded by test file; a command that runs every workspace is expanded by workspace (section 6.4). Commands come from an explicit tests file. With no config file, exactly one of `tests.yaml`, `tests.yml`, and `tests.json` is used. A config file is optional YAML or JSON; a missing file uses the built-in defaults (section 4.5). A single unit, an unknown flag, or a build file the strategy does not fully understand leaves the command whole. |
+| R4 | **Closed for v1:** config is optional YAML or JSON. `skiptrace.yaml` is the file to write by hand. `skiptrace.json` is the same fields. When present it is one path in the section 4.5 search order. A missing file uses built-in defaults. Commands are listed only in the explicit tests file. CLI subcommands: `run`, `record`, `doctor`, `gc` only. |
 
-Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s` and 30 percent of the recorded suite (`overhead.max_ratio` `0.30`), configurable via `skiptrace.json` (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
+Closed decision **Q23 / R1 (overhead, section 1.5):** preparation-time budget defaults to `5s` and 30 percent of the recorded suite (`overhead.max_ratio` `0.30`), configurable via the config file (`overhead.max_prepare`, `overhead.max_ratio`, `overhead.on_exceed`) and CLI (`--overhead-budget`, `--no-overhead-budget`). This caps planning/hashing/store work before tests start, not test runtime or `kill_grace` / `flush_timeout`. Large repositories may raise `max_prepare` (and optionally `max_ratio`).
 
 ## Contents
 
@@ -108,10 +108,10 @@ The command-list format is skiptrace's own.
 
 ### 1.3 Lifecycle of one `skiptrace run`
 
-1. Load config (section 4.5). Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds `skiptrace.json` or `.skiptrace/`.
+1. Load config (section 4.5). Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds a config file from the section 4.5 search list or `.skiptrace/`.
 2. Start the overhead clock (section 1.5). Do not probe the observer yet.
 3. Open the store (section 3.15). Merge any `--store-import` directories.
-4. Resolve the command list from the explicit tests file named by config `tests` (typically `tests.json`). The factory in `internal/expand` gives each command to the first language strategy that owns it (sections 6.1–6.4). A command that selects more than one unit becomes one command per unit. Go expansion adds `-count=1` when the configured argv has no `-count`. A single unit, an unknown flag, or a build file the strategy does not fully understand is left as written. Jest and Vitest (section 6.6) and Maven `test` (section 6.3) stay one process and select tests inside it. A parent name that matches `always_skip` is not expanded.
+4. Resolve the command list from the explicit tests file named by config `tests`. With no config file, that file is the one of `tests.yaml`, `tests.yml`, and `tests.json` that exists. The factory in `internal/expand` gives each command to the first language strategy that owns it (sections 6.1–6.4). A command that selects more than one unit becomes one command per unit. Go expansion adds `-count=1` when the configured argv has no `-count`. A single unit, an unknown flag, or a build file the strategy does not fully understand is left as written. Jest and Vitest (section 6.6) and Maven `test` (section 6.3) stay one process and select tests inside it. A parent name that matches `always_skip` is not expanded.
 5. Apply `always_run` and `always_skip` (section 4.5.1).
 6. Plan, under the budget. For each command that might still skip, compute the command key (section 3.3) and look up candidate records. Evaluate each candidate's inputs against the current tree, rehashing only paths whose stat-cache entry is stale or that `git` reports as changed since the last plan snapshot (section 3.15.2). Mark the command `skip` or `run` with a reason. Stop hashing a command's remaining inputs once it is `run`.
 7. If the budget is exceeded, every remaining command runs, and commands already marked `skip` run too (reason `overhead_budget`). A budget miss never produces a skip.
@@ -132,14 +132,13 @@ The guarantee is fail-open. skiptrace cannot prove in advance that planning is c
 
 Preparation is everything before the first test command starts, plus any planning that continues after that: config load, explicit tests file load (no auto-discovery in v1), store open and record listing, input hashing, and the observer probe when at least one command must run. It does not include the tests themselves. It is **not** a test-command timeout and not the helper `flush_timeout` or runner `kill_grace`.
 
-**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in `skiptrace.json` (for example `30s`) and, if needed, `overhead.max_ratio`. Example:
+**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in the config file (for example `30s`) and, if needed, `overhead.max_ratio`. Example:
 
-```json
-"overhead": {
-  "max_prepare": "30s",
-  "max_ratio": 0.30,
-  "on_exceed": "run-all"
-}
+```yaml
+overhead:
+  max_prepare: 30s
+  max_ratio: 0.30
+  on_exceed: run-all
 ```
 
 ```
@@ -166,7 +165,7 @@ Rules:
 
 `max_prepare` is the hard cap for a cold or unknown suite, so hashing a large tree cannot run for minutes before tiny tests would have finished.
 
-**Q23 closed:** default `5s` preparation cap, configurable in `skiptrace.json` and via `--overhead-budget`; large repos may raise it. Fail-open `run-all` on exceed.
+**Q23 closed:** default `5s` preparation cap, configurable in the config file and via `--overhead-budget`; large repos may raise it. Fail-open `run-all` on exceed.
 
 ---
 
@@ -690,7 +689,7 @@ See Q24.
 
 ## 4. CLI interface and commands
 
-**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.json` by default). `run` and `record` expand a command that selects more than one unit (sections 6.1–6.4). skiptrace does not inject `-count=1` into a command it did not expand. Config is JSON only. `skiptrace.json` is optional; defaults apply when it is absent.
+**v1 implemented commands:** `run`, `record`, `doctor`, `gc`, and `version`. There is no `init`, `exec`, `expand`, or `store` subcommand in v1; commands are listed only in the explicit tests file (`tests.yaml` or `tests.json`). `run` and `record` expand a command that selects more than one unit (sections 6.1–6.4). skiptrace does not inject `-count=1` into a command it did not expand. Config is optional YAML or JSON. `skiptrace.yaml` is the file to write by hand; `skiptrace.json` is the same fields. Defaults apply when no config file is present.
 
 ### 4.1 Global flags
 
@@ -838,58 +837,70 @@ With `--jobs 1`, command output streams live with a `[name] ` prefix. Otherwise 
 
 ### 4.5 Config file
 
-Format: JSON (`encoding/json`) only in v1. Unknown fields are an error (`Decoder.DisallowUnknownFields`), so typos fail fast. See Q2. YAML (`.skiptrace.yml` or `skiptrace.yml`) is not supported in v1, because it would need a third-party parser. Revisit only if Besmir wants it. The field names below would map one-to-one.
+The config file is optional YAML or JSON. `skiptrace.yaml` is the file to write by hand. `skiptrace.json` is the same fields, for a generator or a repository that already has it. Unknown fields are an error. YAML is read with `gopkg.in/yaml.v3` into the same value `encoding/json` would decode, then checked with `Decoder.DisallowUnknownFields`.
 
-Search order. The first file that exists is used. If more than one of the in-repo paths exists, that is an error (exit 2), so the file a reader opens is never ambiguous.
+The extension selects the format. `.yaml` and `.yml` are YAML. `.json` is JSON. Any other extension is JSON when the first non-space byte is `{` or `[`, and YAML otherwise. A UTF-8 BOM is ignored.
+
+With no config file, `run` and `record` read whichever one of `tests.yaml`, `tests.yml`, and `tests.json` exists. More than one of those is an error; set `tests` to choose. None is an error. A YAML config that omits `tests` means `tests.yaml`. A JSON config that omits `tests` means `tests.json`. The tests file's own extension selects its format. The tests file is what an adopting repository adds. The config file is what it adds only to change a default.
+
+Search order. `--config` and `SKIPTRACE_CONFIG` win when set. Otherwise exactly one of the in-repo paths may exist. More than one is an error (exit 2).
 
 1. `--config PATH`
 2. `SKIPTRACE_CONFIG`
-3. `<repo>/skiptrace.json`
-4. `<repo>/.skiptrace.json`
-5. `<repo>/.skiptrace/config.json`
-6. none: built-in defaults. `run` and `record` still read the tests file (`tests.json` unless `tests` names another path).
+3. `<repo>/skiptrace.yaml`
+4. `<repo>/skiptrace.yml`
+5. `<repo>/skiptrace.json`
+6. `<repo>/.skiptrace.yaml`
+7. `<repo>/.skiptrace.yml`
+8. `<repo>/.skiptrace.json`
+9. `<repo>/.skiptrace/config.yaml`
+10. `<repo>/.skiptrace/config.yml`
+11. `<repo>/.skiptrace/config.json`
+12. none: built-in defaults. `run` and `record` still read the tests file, as above.
 
-`skiptrace.json` is optional. Omit it and the defaults in the example below apply. A field left out of a config file keeps its default. The tests file is the file an adopting repository adds.
+The GitHub Action reads the same names. JSON is passed through. YAML is converted by `action/yaml_to_json.py`, which needs `python3` on the runner. `prepare-run` still writes the generated config as JSON.
 
+YAML that skiptrace accepts is the subset a hand-written config needs. A second document, a duplicate key, an alias (`*`), a merge key (`<<`), or a block scalar (`|` or `>`) is an error. Quote a value that starts with `*`, such as `"**/target/**"`. Quote `true` and `false` when they are text, because those words are booleans. `yes`, `no`, `on`, and `off` are strings. An anchor that is never aliased is allowed. A timestamp stays the original string. `.inf` and `.nan` are rejected. An integer with a leading zero is octal (`010` is 8).
 
-```json
-{
-  "version": 1,
-  "tests": "tests.json",
-  "observer": {
-    "kind": "auto",
-    "helper_path": "/usr/libexec/skiptrace/skiptrace-observer",
-    "strace_path": "strace"
-  },
-  "store": { "path": ".skiptrace/store" },
-  "ignore": [".git/**", ".skiptrace/**"],
-  "outputs": ["**/target/**", "**/build/**", "**/__pycache__/**"],
-  "overhead": { "max_prepare": "5s", "max_ratio": 0.30, "on_exceed": "run-all" },
-  "always_run": [],
-  "always_skip": []
-}
+```yaml
+version: 1
+tests: tests.yaml
+observer:
+  kind: auto
+  helper_path: /usr/libexec/skiptrace/skiptrace-observer
+  strace_path: strace
+store:
+  path: .skiptrace/store
+ignore:
+  - ".git/**"
+  - ".skiptrace/**"
+outputs:
+  - "**/target/**"
+  - "**/build/**"
+  - "**/__pycache__/**"
+overhead:
+  max_prepare: 5s
+  max_ratio: 0.30
+  on_exceed: run-all
+always_run: []
+always_skip: []
 ```
 
-`tests.json`:
+`tests.yaml`:
 
-```json
-{
-  "commands": [
-    {
-      "name": "go/pkg/a",
-      "argv": ["go", "test", "./pkg/a"],
-      "cwd": ".",
-      "lang": ["go"]
-    }
-  ]
-}
+```yaml
+commands:
+  - name: go/pkg/a
+    argv: [go, test, ./pkg/a]
+    cwd: .
+    lang: [go]
 ```
 
 Rules:
 
 - `argv` is copied from the tests file and run directly, without a shell and without injected flags. skiptrace does not add `-count=1`.
 - `cwd` is repository-relative.
-- Unknown JSON fields are an error.
+- Unknown fields are an error in either format.
 - Glob syntax for `ignore`, `outputs`, `always_run`, and `always_skip`: `**` matches any number of path segments, including in the middle of a pattern. A prefix such as `.git/**` matches `.git` and `.git/config`, not `.github` or `.gitignore`.
 - Directory listings omit children that match `ignore` or `outputs`. `.vite/**` and `.vite-temp/**` are outputs even when the config replaces the default `outputs` list, so a Vitest cache directory created during the command does not change the `node_modules` listing.
 - `store.path` is the local directory store. There is no HTTP store in v1.
@@ -909,14 +920,15 @@ A command matches a glob if its `name` matches, or its `cwd` matches (section 10
 
 Do not use `always_skip` to ignore documentation or generated files. Use `ignore` (paths that are not inputs) and `shadow.ignore` (new files that should not invalidate every command, Q7). Those keep the tests running. `always_skip` means "do not run these test commands."
 
-Minimal `skiptrace.json` that only forces an e2e suite and locally skips tests under `slow/`:
+Minimal `skiptrace.yaml` that only forces an e2e suite and locally skips tests under `slow/`:
 
-```json
-{
-  "version": 1,
-  "always_run": ["e2e/**", "**/integration/**"],
-  "always_skip": ["slow/**"]
-}
+```yaml
+version: 1
+always_run:
+  - "e2e/**"
+  - "**/integration/**"
+always_skip:
+  - slow/**
 ```
 
 Globs that match no command are ignored. There is no `skiptrace plan` in v1.
@@ -941,11 +953,11 @@ Goal: add skiptrace without changing application code, test code, or build files
 
 ```
 skiptrace doctor
-skiptrace record --config skiptrace.json
-skiptrace run --config skiptrace.json
+skiptrace record
+skiptrace run
 ```
 
-Write `skiptrace.json` and the tests file by hand. There is no `skiptrace init` and no `skiptrace expand` subcommand. `skiptrace run` does not discover commands that are missing from the tests file. A command that is listed and selects more than one unit is split (sections 6.1–6.4). An argv the strategy does not recognize is run as written.
+Write the tests file by hand (`tests.yaml`, or `tests.json`). Write `skiptrace.yaml` only to change a default. `skiptrace.json` is the same fields. There is no `skiptrace init` and no `skiptrace expand` subcommand. `skiptrace run` does not discover commands that are missing from the tests file. A command that is listed and selects more than one unit is split (sections 6.1–6.4). An argv the strategy does not recognize is run as written.
 
 What an adopting repository does not have to change:
 
@@ -1378,7 +1390,7 @@ Scripts in `bench/` run each fixture and two larger open-source projects (vendor
 
 Repository: `github.com/besmiralia/skiptrace` (decision L5). Go module path: `github.com/besmiralia/skiptrace`. The `go` directive in `go.mod` names the oldest Go release the Go team still supports when implementation starts.
 
-Module dependencies: the standard library plus `golang.org/x/sys/unix` for fanotify. Go 1.27, toolchain go1.27.4.
+Module dependencies: the standard library, `golang.org/x/sys/unix` for fanotify, and `gopkg.in/yaml.v3` for YAML config. JSON config uses `encoding/json`. Go 1.27, toolchain go1.27.4.
 
 ```
 skiptrace/
@@ -1388,10 +1400,11 @@ skiptrace/
   internal/                     config, engine, expand, strategy, golang, python, java, node, observe, plan, record, store, doctor, hash
   packaging/deb/postinst        setcap; fails if setcap is missing
   packaging/rpm/skiptrace.spec  %post setcap; fails closed
-  testdata/fixtures/            go, python, java, node, typescript, yarn-berry, with tests.json
+  testdata/fixtures/            go, python, java, node, typescript, yarn-berry; fixtures still use tests.json
   e2e/
   examples/github-actions/
   docs/spec.md
+  docs/go.md docs/python.md docs/java.md docs/typescript.md docs/developer.md
   .github/workflows/ci.yml      actions/checkout@v6, actions/setup-go@v6, Go 1.27.x, actions/setup-node@v7, Node 24
 ```
 
@@ -1419,7 +1432,7 @@ Decisions L1–L7 and the items below are closed for v1. Draft text elsewhere in
 
 Section 10 is the v1 scope. This appendix is not a list of work to do.
 
-v1 is the engine, the local JSON store, `run` / `record` / `doctor` / `gc` / `version`, the strace observer, and the fanotify helper with inode marks and `cap_sys_admin+ep`. Commands come from the tests file. Config is JSON. CI uses `actions/checkout` and `actions/setup-go` at v6 and Go 1.27.x.
+v1 is the engine, the local JSON store, `run` / `record` / `doctor` / `gc` / `version`, the strace observer, and the fanotify helper with inode marks and `cap_sys_admin+ep`. Commands come from the tests file. Config is optional YAML or JSON; `skiptrace.yaml` is the file to write by hand. CI uses `actions/checkout` and `actions/setup-go` at v6 and Go 1.27.x.
 
 Not in v1, and not open: `fanotify-user`, `LD_PRELOAD`, injecting flags into a command that is run as written, and the commands `init`, `exec`, `plan`, `explain`, `trace`, `audit`, `expand`, and `store`. Go package expansion adds `-count=1` only to commands it creates (section 6.1). Language strategies may add the selector that names the unit they split out (for example, a Gradle task path or one test-file argument). A `fake` observer exists only when tests are built with `-tags skiptrace_fake`. Production help does not list it, and production `Select("fake")` does not observe.
 

@@ -72,7 +72,7 @@ type runOpts struct {
 func parseRunFlags(args []string) runOpts {
 	fs := flag.NewFlagSet("cmd", flag.ExitOnError)
 	var o runOpts
-	fs.StringVar(&o.configPath, "config", "", "path to skiptrace.json")
+	fs.StringVar(&o.configPath, "config", "", "path to skiptrace.yaml or skiptrace.json")
 	fs.StringVar(&o.observer, "observer", "", observerFlagUsage)
 	fs.StringVar(&o.repo, "repo", "", "repository root")
 	fs.StringVar(&o.overheadBudget, "overhead-budget", "", "hard cap on preparation time (overrides overhead.max_prepare)")
@@ -161,7 +161,7 @@ func cmdRecord(args []string) int {
 func cmdDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	var configPath, repo, jsonFmt string
-	fs.StringVar(&configPath, "config", "", "path to skiptrace.json")
+	fs.StringVar(&configPath, "config", "", "path to skiptrace.yaml or skiptrace.json")
 	fs.StringVar(&repo, "repo", "", "repository root")
 	fs.StringVar(&jsonFmt, "format", "text", "text or json")
 	_ = fs.Parse(args)
@@ -183,7 +183,7 @@ func cmdDoctor(args []string) int {
 func cmdGC(args []string) int {
 	fs := flag.NewFlagSet("gc", flag.ExitOnError)
 	var configPath, repo string
-	fs.StringVar(&configPath, "config", "", "path to skiptrace.json")
+	fs.StringVar(&configPath, "config", "", "path to skiptrace.yaml or skiptrace.json")
 	fs.StringVar(&repo, "repo", "", "repository root")
 	_ = fs.Parse(args)
 	wd, _ := os.Getwd()
