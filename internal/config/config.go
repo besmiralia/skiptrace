@@ -62,10 +62,15 @@ type TestsFile struct {
 	Commands []model.Command `json:"commands"`
 }
 
+const (
+	defaultTestsJSON = "tests.json"
+	defaultTestsYAML = "tests.yaml"
+)
+
 func Default() *Config {
 	return &Config{
 		Version: 1,
-		Tests:   "tests.json",
+		Tests:   defaultTestsJSON,
 		Observer: ObserverCfg{
 			Kind:       "auto",
 			HelperPath: "/usr/libexec/skiptrace/skiptrace-observer",
@@ -106,7 +111,16 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := decodeJSON(b, cfg); err != nil {
+	format, err := detectFormat(path, b)
+	if err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	// A YAML file that omits tests names tests.yaml. A JSON file that omits
+	// tests keeps the default tests.json, so existing configs stay valid.
+	if format == formatYAML {
+		cfg.Tests = defaultTestsYAML
+	}
+	if err := decodeInto(format, b, cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	if cfg.Version != 1 {
@@ -124,14 +138,57 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// configSearchPaths is the in-repo search order after --config and SKIPTRACE_CONFIG (section 4.5).
-// `.skiptrace.json` at the repository root is also accepted (between root skiptrace.json and .skiptrace/config.json).
-func configSearchPaths(repoRoot string) []string {
-	return []string{
-		filepath.Join(repoRoot, "skiptrace.json"),
-		filepath.Join(repoRoot, ".skiptrace.json"),
-		filepath.Join(repoRoot, ".skiptrace", "config.json"),
+// defaultTestsNames are the tests files used when no config file names one.
+// tests.yaml is the file to write. tests.json remains valid.
+func defaultTestsNames() []string {
+	return []string{"tests.yaml", "tests.yml", "tests.json"}
+}
+
+// ResolveDefaultTestsFile picks the tests file when no config file is present.
+// Exactly one of tests.yaml, tests.yml, and tests.json may exist.
+func ResolveDefaultTestsFile(repoRoot string) (string, error) {
+	var found []string
+	for _, name := range defaultTestsNames() {
+		if _, err := os.Stat(filepath.Join(repoRoot, name)); err == nil {
+			found = append(found, name)
+		}
 	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("tests file not found: add tests.yaml or tests.json")
+	case 1:
+		return found[0], nil
+	default:
+		return "", fmt.Errorf("multiple tests files found (set tests in the config): %s", strings.Join(found, ", "))
+	}
+}
+
+// configFileNames is the in-repo search list (section 4.5).
+// Any one of these is accepted. More than one is an error.
+// skiptrace.yaml is the file to write by hand; the JSON names stay valid.
+// action/config-files.sh repeats this list. load_test.go checks they match.
+func configFileNames() []string {
+	return []string{
+		"skiptrace.yaml",
+		"skiptrace.yml",
+		"skiptrace.json",
+		".skiptrace.yaml",
+		".skiptrace.yml",
+		".skiptrace.json",
+		filepath.Join(".skiptrace", "config.yaml"),
+		filepath.Join(".skiptrace", "config.yml"),
+		filepath.Join(".skiptrace", "config.json"),
+	}
+}
+
+// configSearchPaths is configFileNames joined to repoRoot.
+func configSearchPaths(repoRoot string) []string {
+	names := configFileNames()
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = filepath.Join(repoRoot, name)
+	}
+	return out
 }
 
 // FindConfig returns at most one config path under repoRoot or an error if multiple exist.
@@ -170,8 +227,12 @@ func LoadTests(testsPath, repoRoot string) ([]model.Command, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read tests file %s: %w", testsPath, err)
 	}
+	format, err := detectFormat(testsPath, b)
+	if err != nil {
+		return nil, fmt.Errorf("parse tests file: %w", err)
+	}
 	var tf TestsFile
-	if err := decodeJSON(b, &tf); err != nil {
+	if err := decodeInto(format, b, &tf); err != nil {
 		return nil, fmt.Errorf("parse tests file: %w", err)
 	}
 	if len(tf.Commands) == 0 {

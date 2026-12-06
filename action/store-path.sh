@@ -4,6 +4,9 @@ set -euo pipefail
 
 repo=$(cd "$1" && pwd)
 config=${2:-}
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=config-files.sh
+source "$here/config-files.sh"
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "skiptrace: jq is required to read the store path" >&2
@@ -12,7 +15,7 @@ fi
 
 store_of() {
   local file=$1 store
-  store=$(jq -r '(.store.path // "") | if . == "" then ".skiptrace/store" else . end' "$file")
+  store=$(config_as_json "$file" | jq -r '(.store.path // "") | if . == "" then ".skiptrace/store" else . end')
   if [[ "$store" == /* ]]; then
     printf '%s\n' "$store"
   else
@@ -29,12 +32,7 @@ if [[ -n "$config" ]]; then
   exit 0
 fi
 
-found=()
-for name in skiptrace.json .skiptrace.json .skiptrace/config.json; do
-  if [[ -f "$repo/$name" ]]; then
-    found+=("$repo/$name")
-  fi
-done
+mapfile -t found < <(config_files_found "$repo")
 if [[ ${#found[@]} -gt 1 ]]; then
   echo "skiptrace: multiple config files found (set the config input): ${found[*]}" >&2
   exit 1

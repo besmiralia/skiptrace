@@ -6,16 +6,11 @@ Gradle `test` becomes one command per project. Maven `test` stays one command an
 
 `mvn test` and `mvn surefire:test` (the program is `mvn` or `mvnw`) select tests inside that command. The reactor stays together, so a module can still see the modules it depends on.
 
-```json
-{
-  "commands": [
-    {
-      "name": "java/core",
-      "argv": ["mvn", "-B", "-q", "-o", "-pl", "core", "test"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: java/core
+    argv: [mvn, -B, -q, -o, -pl, core, test]
+    cwd: .
 ```
 
 `-o` is Maven's offline switch. Resolve dependencies once before relying on it. You can list one `-pl` module per command when that module's dependencies are already available to Maven. `-am` runs the requested lifecycle in dependency modules too, so leave it on a command you want to keep as one reactor.
@@ -41,16 +36,11 @@ Per-test sources are left out of the command's shared file list, so editing one 
 
 A repository with no Maven build can compile and run in one command:
 
-```json
-{
-  "commands": [
-    {
-      "name": "java/app",
-      "argv": ["sh", "-c", "cd src && javac App.java AppTest.java && java AppTest"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: java/app
+    argv: [sh, -c, "cd src && javac App.java AppTest.java && java AppTest"]
+    cwd: .
 ```
 
 That command skips or runs as a whole. `target/` is not an input, so a later step that only opens class files will not notice a source edit. Keep compile and test in the same command when the tests do not open the sources themselves.
@@ -59,16 +49,11 @@ That command skips or runs as a whole. `target/` is not an input, so a later ste
 
 `gradle test` and `gradlew test` whose `settings.gradle` or `settings.gradle.kts` lists projects with string `include` calls become one command per project that has test sources. The root project is included when it has tests. The name gains the project path.
 
-```json
-{
-  "commands": [
-    {
-      "name": "java",
-      "argv": ["gradle", "test", "--no-daemon"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: java
+    argv: [gradle, test, "--no-daemon"]
+    cwd: .
 ```
 
 Bare `gradle check` (and `gradlew check`) stays whole, because verification tasks can exist in projects that have no test sources.

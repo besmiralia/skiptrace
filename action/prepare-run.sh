@@ -14,6 +14,10 @@ if [[ -z "$workdir" ]]; then
   workdir="."
 fi
 
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=config-files.sh
+source "$here/config-files.sh"
+
 dest=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 mkdir -p "$dest"
 tests=$(mktemp "$dest/skiptrace-run-tests.XXXXXX.json")
@@ -29,12 +33,7 @@ if [[ -n "${SKIPTRACE_CONFIG_INPUT:-}" ]]; then
     policy="$repo/$policy"
   fi
 else
-  found=()
-  for name in skiptrace.json .skiptrace.json .skiptrace/config.json; do
-    if [[ -f "$repo/$name" ]]; then
-      found+=("$repo/$name")
-    fi
-  done
+  mapfile -t found < <(config_files_found "$repo")
   if [[ ${#found[@]} -gt 1 ]]; then
     echo "skiptrace: multiple config files found (set the config input): ${found[*]}" >&2
     exit 1
@@ -45,7 +44,7 @@ else
 fi
 
 if [[ -n "$policy" ]]; then
-  jq --arg tests "$tests" '.tests = $tests' "$policy" > "$cfg"
+  config_as_json "$policy" | jq --arg tests "$tests" '.tests = $tests' > "$cfg"
 else
   jq -n --arg tests "$tests" '{version:1,tests:$tests}' > "$cfg"
 fi

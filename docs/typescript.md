@@ -4,16 +4,11 @@ TypeScript tests run on Node. A `node --test` command with two or more files bec
 
 On Node 24, `node --test` strips types and opens the `.ts` source. An edit to that file reruns the command. Type stripping drops `import type` and does not open that module. Put `tsc --noEmit` in the same argv when a type-only change must rerun the command. When the tests run JavaScript that `tsc` emitted, keep `tsc` in that argv too, and list the emit directory in `outputs` (for example `dist/**`).
 
-```json
-{
-  "commands": [
-    {
-      "name": "ts/unit",
-      "argv": ["node", "--test", "test/app.test.ts", "test/billing.test.ts"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: ts/unit
+    argv: [node, "--test", test/app.test.ts, test/billing.test.ts]
+    cwd: .
 ```
 
 The name gains the file path: `ts/unit` and `test/app.test.ts` become `ts/unit/test/app.test.ts`. One file stays one command.
@@ -26,21 +21,14 @@ File patterns are `*.test.ts`, `*-test.ts`, `*_test.ts`, `test-*.ts`, `test.ts`,
 
 `npm test`, `pnpm test`, and `yarn test` whose `scripts.test` is a `node --test` command are split the same way. The child argv is `node --test <file>`, so the script's own paths are not appended. The `package.json` that is read is the one in the command's `cwd`.
 
-```json
-{
-  "commands": [
-    {
-      "name": "ts/orders",
-      "argv": ["npm", "test"],
-      "cwd": "orders"
-    },
-    {
-      "name": "ts/billing",
-      "argv": ["pnpm", "test"],
-      "cwd": "billing"
-    }
-  ]
-}
+```yaml
+commands:
+  - name: ts/orders
+    argv: [npm, test]
+    cwd: orders
+  - name: ts/billing
+    argv: [pnpm, test]
+    cwd: billing
 ```
 
 `yarn test` is the same shape. Yarn Classic (1.x) and Yarn Berry (2 and later) both run the script in a child process, and that child stays in the trace. A package-manager daemon that keeps running after the traced command exits is outside the trace.

@@ -71,7 +71,7 @@ Building from this repository is in [docs/developer.md](docs/developer.md).
 
 ## First run
 
-Add `tests.json`, described in the next section, then from the repository root:
+Add `tests.yaml` or `tests.json`, described in the next section, then from the repository root:
 
 ```bash
 skiptrace doctor
@@ -87,37 +87,40 @@ skiptrace run
 
 ## The tests file
 
-`tests.json` names the commands you already run. `run` and `record` require it. `doctor` does not read either file.
+`tests.yaml` names the commands you already run. `tests.json` is the same file in JSON. `run` and `record` require one of them. `doctor` does not read either file.
 
-`skiptrace.json` is optional. With no config file, skiptrace uses the defaults below. Write one only to change a default, such as `always_run`, `ignore`, or the preparation cap. A field you leave out of that file keeps its default. `tests` defaults to `tests.json`.
+With no config file, skiptrace uses whichever one of `tests.yaml`, `tests.yml`, and `tests.json` exists. More than one of those is an error; set `tests` in the config to choose.
 
-```json
-{
-  "version": 1,
-  "tests": "tests.json",
-  "store": { "path": ".skiptrace/store" },
-  "observer": { "kind": "auto" },
-  "ignore": [".git/**", ".skiptrace/**"],
-  "outputs": ["**/target/**", "**/build/**", "**/__pycache__/**"],
-  "overhead": {
-    "max_prepare": "5s",
-    "max_ratio": 0.30,
-    "on_exceed": "run-all"
-  }
-}
+A config file is optional. Write `skiptrace.yaml` only to change a default, such as `always_run`, `ignore`, or the preparation cap. A field you leave out keeps its default. In that YAML file, a missing `tests` means `tests.yaml`. `skiptrace.json` is the same fields; a missing `tests` there means `tests.json`.
+
+```yaml
+version: 1
+tests: tests.yaml
+store:
+  path: .skiptrace/store
+observer:
+  kind: auto
+ignore:
+  - ".git/**"
+  - ".skiptrace/**"
+outputs:
+  - "**/target/**"
+  - "**/build/**"
+  - "**/__pycache__/**"
+overhead:
+  max_prepare: 5s
+  max_ratio: 0.30
+  on_exceed: run-all
 ```
 
-```json
-{
-  "commands": [
-    {
-      "name": "unit",
-      "argv": ["your-test-runner", "test"],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: unit
+    argv: [your-test-runner, test]
+    cwd: .
 ```
+
+Quote two kinds of YAML values. `true` and `false` are booleans, so the program `true` is written `"true"`. A value that starts with `*` is an alias, so a glob such as `**/target/**` is written in quotes.
 
 | Field | Meaning |
 |---|---|
@@ -125,21 +128,13 @@ skiptrace run
 | `argv` | The program and its arguments. Run directly, with no shell and no extra flags added. |
 | `cwd` | Directory to run in, relative to the repository root. `.` is the root. |
 
-A command that needs a shell is an `sh -c` argv, for example `["sh", "-c", "cd src && javac App.java AppTest.java && java AppTest"]`.
+A command that needs a shell is an `sh -c` argv, for example `[sh, -c, "cd src && javac App.java AppTest.java && java AppTest"]`.
 
-Unknown fields are an error. `lang` is accepted and ignored; it does not change the command.
+Unknown fields are an error in either format. `lang` is accepted and ignored; it does not change the command.
 
-Config search order, first match wins:
+`--config PATH` is used when it is set, then `SKIPTRACE_CONFIG`. Otherwise skiptrace reads the one file it finds among `skiptrace.yaml` (the one to write), `skiptrace.yml`, `skiptrace.json`, those three names with a leading dot, and `.skiptrace/config.yaml`, `.skiptrace/config.yml`, or `.skiptrace/config.json`. If none of these exist, the defaults above are used. More than one of them is an error, and skiptrace asks for `--config`. `--repo PATH` sets the repository root when the current directory is outside it.
 
-1. `--config PATH`
-2. `SKIPTRACE_CONFIG`
-3. `skiptrace.json`
-4. `.skiptrace.json`
-5. `.skiptrace/config.json`
-
-If none of these exist, the defaults above are used. If more than one of the last three exists, skiptrace stops and asks for `--config`. `--repo PATH` sets the repository root when the current directory is outside it.
-
-`.skiptrace/` is gitignored. Commit `tests.json`. Commit `skiptrace.json` when you change a default. Do not commit the store.
+`.skiptrace/` is gitignored. Commit `tests.yaml` or `tests.json`. Commit `skiptrace.yaml` when you change a default. Do not commit the store.
 
 Commands run one at a time, in the order they appear. A command with no row in the table above skips or runs as a whole: one command for the entire suite reruns all of it when any recorded input changes.
 
@@ -151,16 +146,16 @@ Generated trees are not inputs. The defaults leave out `.git/**` and `.skiptrace
 
 A command is matched before it is split. `always_skip` of `unit` skips that entry as one command. `always_run` of `unit` runs every test it expands to, except a test whose own name matches `always_skip`. After the split, match the names you see in the output (`go/orders`, `py/tests/test_orders.py`).
 
-```json
-{
-  "version": 1,
-  "tests": "tests.json",
-  "always_run": ["e2e/**"],
-  "always_skip": ["slow/**"]
-}
+```yaml
+version: 1
+tests: tests.yaml
+always_run:
+  - "e2e/**"
+always_skip:
+  - slow/**
 ```
 
-To ignore a path that should not count as an input, use `ignore`, not `always_skip`. `ignore` keeps the tests running and leaves that path out of the comparison. The default is `[".git/**", ".skiptrace/**"]`.
+To ignore a path that should not count as an input, use `ignore`, not `always_skip`. `ignore` keeps the tests running and leaves that path out of the comparison. The default is `.git/**` and `.skiptrace/**`.
 
 ## Preparation time
 
@@ -170,12 +165,11 @@ The default cap is 5 seconds. When at least half of the tests have a recorded du
 
 Raise the cap for a large repository:
 
-```json
-"overhead": {
-  "max_prepare": "30s",
-  "max_ratio": 0.30,
-  "on_exceed": "run-all"
-}
+```yaml
+overhead:
+  max_prepare: 30s
+  max_ratio: 0.30
+  on_exceed: run-all
 ```
 
 `--overhead-budget 30s` overrides `max_prepare` for one invocation. `--no-overhead-budget` turns the cap off.
@@ -224,13 +218,13 @@ jobs:
 
 `version: v1.5.0` is the CLI this step installs. `latest` follows the newest GitHub Release instead. `@latest` on `uses` is the action ref: a push to `main` moves it. Pin that ref to a commit SHA when the step itself should stay still.
 
-`run` is one shell script. skiptrace traces `bash -lc` of that string. That script skips or runs as a whole, and the repository needs neither `tests.json` nor `skiptrace.json`. A tests file is how one suite becomes tests that skip separately. An empty `run` uses `tests.json`. A `skiptrace.json` in the repository still supplies policy (ignore globs, store path); its tests path is not used when `run` is set. With no config file, the defaults above are what runs.
+`run` is one shell script. skiptrace traces `bash -lc` of that string. That script skips or runs as a whole, and the repository needs neither a tests file nor a config file. A tests file is how one suite becomes tests that skip separately. An empty `run` uses `tests.yaml` or `tests.json`. A config file in the repository still supplies policy (ignore globs, store path); its tests path is not used when `run` is set. Reading a YAML config from the action needs `python3` on the runner. With no config file, the defaults above are what runs.
 
 ```yaml
       - uses: besmiralia/skiptrace@latest
         with:
           version: v1.5.0
-          config: skiptrace.json
+          config: skiptrace.yaml
 ```
 
 `command` defaults to `auto`. A push to the default branch runs `record`. Every other event runs `run`. `record` runs every test and stores what each one read. `run` reuses the cached store and executes only the tests that read something new.
@@ -267,7 +261,7 @@ Records are shared across branches of the same repository. A passing observation
 
 | Flag | Commands | Meaning |
 |---|---|---|
-| `--config PATH` | `run`, `record`, `doctor`, `gc` | Config file. Skips the search order. |
+| `--config PATH` | `run`, `record`, `doctor`, `gc` | `skiptrace.yaml` or `skiptrace.json`. Skips the search order. |
 | `--repo PATH` | `run`, `record`, `doctor`, `gc` | Repository root. |
 | `--observer NAME` | `run`, `record` | `auto`, `strace`, or `fanotify-helper`. |
 | `--overhead-budget DUR` | `run`, `record` | Overrides `overhead.max_prepare`. Example: `30s`. |

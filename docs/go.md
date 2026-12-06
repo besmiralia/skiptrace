@@ -4,21 +4,16 @@ A Go `go test` command that can select more than one package becomes one command
 
 `go test ./...` is the usual entry. `go list` runs during preparation, so a new package is picked up without editing the tests file.
 
-```json
-{
-  "commands": [
-    {
-      "name": "go",
-      "argv": ["go", "test", "./..."],
-      "cwd": "."
-    }
-  ]
-}
+```yaml
+commands:
+  - name: go
+    argv: [go, test, ./...]
+    cwd: .
 ```
 
 The name gains the package directory: `go` and `./orders` become `go/orders`, running `go test -count=1 ./orders`. Packages with no tests are left out. A package that imports them still records their source, because `go test` opens those files.
 
-Omit `skiptrace.json` and these defaults apply: tests file `tests.json`, store `.skiptrace/store`, observer `auto`. Write the file only to change one of them.
+Omit the config file and these defaults apply: the tests file is `tests.yaml` or `tests.json` (whichever one you added), store `.skiptrace/store`, observer `auto`. Write `skiptrace.yaml` only to change one of them. `skiptrace.json` is the same fields.
 
 Download modules before the run if the tests should work offline (`go mod download`, `GOPROXY=off`).
 
