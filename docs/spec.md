@@ -3,7 +3,7 @@
 Status: v1, merged on `main`. Target repository: `github.com/besmiralia/skiptrace` (private).
 Owner: Besmir Alia. Date: 2026-11-28.
 
-skiptrace is a self-hosted test impact analysis (TIA) tool. It runs each test command under a file-access observer, stores the files the command read with their content hashes, and on later runs skips a command when every recorded input is unchanged. It ships as one Go binary plus one small privileged helper. It talks to no external service.
+skiptrace is a self-hosted test impact analysis (TIA) tool. It runs each test command under a file-access observer, stores the files the command read with their content hashes, and on later runs skips a test whose recorded inputs are unchanged. A command it can split becomes one command per package, file, project, or workspace. Jest, Vitest, and Maven `test` stay one process and run only the tests whose inputs changed. A command with no strategy skips or runs as a whole. It ships as one Go binary plus one small privileged helper. It talks to no external service.
 
 ## Locked decisions
 
@@ -46,7 +46,7 @@ Appendix A restates the closed v1 scope. Appendix B lists sources. Appendix C li
 
 Every rule in this spec serves one invariant:
 
-> skiptrace skips a command only when it holds a complete observation of a previous passing run, and every recorded input still has the recorded value. Any doubt, error, missing capability, or unknown state means the command runs.
+> skiptrace skips a test, or a whole command, only when it holds a complete observation of a previous passing run, and every recorded input still has the recorded value. Any doubt, error, missing capability, or unknown state means that test or command runs.
 
 Recording more inputs than the command needed is safe. It lowers the skip rate and never causes a wrong skip. Recording fewer inputs than the command needed is a correctness bug. When a design choice trades skip rate against completeness, completeness wins.
 
@@ -58,7 +58,7 @@ Recording more inputs than the command needed is safe. It lowers the skip rate a
 
 skiptrace is built around these rules:
 
-- The unit of skipping is a test command, not a single test inside a command.
+- The unit of skipping is a test skiptrace can name: a Go package, a Python or TypeScript file, a Gradle project, a Jest or Vitest file, or a Maven test. A command with no strategy skips or runs as a whole.
 - Inputs are observed at runtime, not predicted from import graphs.
 - A result is reusable on any branch when the inputs hash the same.
 - Missing files and directory listings are inputs too.
@@ -111,7 +111,7 @@ The command-list format is skiptrace's own.
 1. Load config (section 4.5). Resolve the repository root: `git rev-parse --show-toplevel` if `git` exists, else the nearest parent directory that holds `skiptrace.json` or `.skiptrace/`.
 2. Start the overhead clock (section 1.5). Do not probe the observer yet.
 3. Open the store (section 3.15). Merge any `--store-import` directories.
-4. Resolve the command list from the explicit tests file named by config `tests` (typically `tests.json`). The factory in `internal/expand` gives each command to the first language strategy that owns it (sections 6.1–6.4). A command that selects more than one unit becomes one command per unit. Go expansion adds `-count=1` when the configured argv has no `-count`. A single unit, an unknown flag, or a build file the strategy does not fully understand is left as written. A parent name that matches `always_skip` is not expanded.
+4. Resolve the command list from the explicit tests file named by config `tests` (typically `tests.json`). The factory in `internal/expand` gives each command to the first language strategy that owns it (sections 6.1–6.4). A command that selects more than one unit becomes one command per unit. Go expansion adds `-count=1` when the configured argv has no `-count`. A single unit, an unknown flag, or a build file the strategy does not fully understand is left as written. Jest and Vitest (section 6.6) and Maven `test` (section 6.3) stay one process and select tests inside it. A parent name that matches `always_skip` is not expanded.
 5. Apply `always_run` and `always_skip` (section 4.5.1).
 6. Plan, under the budget. For each command that might still skip, compute the command key (section 3.3) and look up candidate records. Evaluate each candidate's inputs against the current tree, rehashing only paths whose stat-cache entry is stale or that `git` reports as changed since the last plan snapshot (section 3.15.2). Mark the command `skip` or `run` with a reason. Stop hashing a command's remaining inputs once it is `run`.
 7. If the budget is exceeded, every remaining command runs, and commands already marked `skip` run too (reason `overhead_budget`). A budget miss never produces a skip.
@@ -121,7 +121,7 @@ The command-list format is skiptrace's own.
 
 ### 1.4 Non-goals for v1
 
-- Selecting a single test function inside a file or package. Eligible commands are split by package, project, workspace, or test file (sections 6.1–6.4). There is no `skiptrace expand` subcommand.
+- Selecting one function inside a source file by coverage. Sections 6.1–6.6 select packages, files, projects, and Maven tests. Entity-level tracking is section 6.5 and is not in this release. There is no `skiptrace expand` subcommand.
 - Entity-level dependencies. Section 6.5 specifies them as later work.
 - macOS and Windows.
 - Remote execution, sharding across machines, or a server process.
@@ -132,11 +132,11 @@ The guarantee is fail-open. skiptrace cannot prove in advance that planning is c
 
 Preparation is everything before the first test command starts, plus any planning that continues after that: config load, explicit tests file load (no auto-discovery in v1), store open and record listing, input hashing, and the observer probe when at least one command must run. It does not include the tests themselves. It is **not** a test-command timeout and not the helper `flush_timeout` or runner `kill_grace`.
 
-**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in `skiptrace.json` (for example `30s` or `120s`) and, if needed, `overhead.max_ratio`. Example:
+**Large repositories:** the default `max_prepare` of `5s` may be too tight when planning hashes many inputs. Raise `overhead.max_prepare` in `skiptrace.json` (for example `30s`) and, if needed, `overhead.max_ratio`. Example:
 
 ```json
 "overhead": {
-  "max_prepare": "120s",
+  "max_prepare": "30s",
   "max_ratio": 0.30,
   "on_exceed": "run-all"
 }

@@ -65,7 +65,7 @@ nfpms:
     homepage: https://github.com/besmiralia/skiptrace
     maintainer: Besmir Alia <skiptrace@example.com>
     description: |-
-      Runs the test commands you list and skips a command whose inputs are unchanged.
+      Runs the tests you list and skips a test whose inputs are unchanged.
     license: MIT
     section: utils
     formats:
@@ -104,7 +104,7 @@ nfpms:
       lintian_overrides:
         - statically-linked-binary
     rpm:
-      summary: Test impact analysis for a listed set of commands
+      summary: Skips tests whose inputs are unchanged
 
 checksum:
   name_template: SHA256SUMS
